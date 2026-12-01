@@ -693,3 +693,84 @@ export const getSaturnSyncStatus = async (): Promise<SaturnSyncStatus> => {
   const { data } = await deduplicatedGet<SaturnSyncStatus>('/saturn/sync/status');
   return data;
 };
+
+// ============================================================
+// РАЗРАБОТЧИКИ (вкладка «Разработчики», 01.12.2026)
+// ============================================================
+
+export interface DeveloperDeploys {
+  count: number;
+  failed: number;
+  last_at: string | null;
+  last_status: string | null;
+  last_message: string | null;
+}
+
+export interface DeveloperProject {
+  project_id: number;
+  name: string;
+  color: string | null;
+  status: string;
+  prefix: string | null;
+  role: ProjectRole | null;
+  tasks_done: number;
+  tasks_open: number;
+  tasks_overdue: number;
+  tasks_total: number;
+  messages: number;
+  last_activity_at: string | null;
+  /** null — проект не связан с Saturn или Saturn не подключён. */
+  deploys: DeveloperDeploys | null;
+}
+
+export interface DeveloperDay {
+  date: string;
+  tasks_done: number;
+  messages: number;
+  reports: number;
+  xp: number;
+}
+
+export interface Developer {
+  user_id: number;
+  name: string;
+  telegram_username: string | null;
+  telegram_linked: boolean;
+  last_activity_at: string | null;
+  last_message_at: string | null;
+  active: boolean;
+  streak: { current: number; best: number };
+  xp: { period: number; week: number };
+  totals: {
+    tasks_done: number;
+    tasks_open: number;
+    tasks_overdue: number;
+    messages: number;
+    project_messages: number;
+    reports: number;
+    reports_expected: number;
+    active_days: number;
+  };
+  daily: DeveloperDay[];
+  projects: DeveloperProject[];
+  chats: { chat_id: number; name: string | null; messages: number }[];
+}
+
+export interface DevelopersResponse {
+  period: { days: number; from: string; to: string; week_from: string };
+  saturn: { connected: boolean };
+  rules: {
+    xp_task: number;
+    xp_on_time: number;
+    xp_report: number;
+    xp_message: number;
+    xp_messages_day_cap: number;
+    active_window_days: number;
+  };
+  developers: Developer[];
+}
+
+export const getDevelopers = async (days: number): Promise<DevelopersResponse> => {
+  const { data } = await deduplicatedGet<DevelopersResponse>(`/projects/developers?days=${days}`);
+  return data;
+};

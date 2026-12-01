@@ -88,6 +88,7 @@ const ProjectTaskPage = lazyWithRetry(() => import('@/pages/ProjectTaskPage'));
 const AllTasksPage = lazyWithRetry(() => import('@/pages/AllTasksPage'));
 const SaturnPage = lazyWithRetry(() => import('@/pages/SaturnPage'));
 const TeamPage = lazyWithRetry(() => import('@/pages/TeamPage'));
+const DevelopersPage = lazyWithRetry(() => import('@/pages/DevelopersPage'));
 const DeptManagerPage = lazyWithRetry(() => import('@/pages/DeptManagerPage'));
 const AllCandidatesPage = lazyWithRetry(() => import('@/pages/AllCandidatesPage'));
 const StatusesPage = lazyWithRetry(() => import('@/pages/StatusesPage'));
@@ -212,6 +213,7 @@ export default function App() {
           <Route path="chats" element={<Suspense fallback={<PageLoader />}><RoleRoute allow={['hr_admin', 'practice']}><ChatsPage /></RoleRoute></Suspense>} />
           <Route path="chats/:chatId" element={<Suspense fallback={<PageLoader />}><RoleRoute allow={['hr_admin', 'practice']}><ChatsPage /></RoleRoute></Suspense>} />
           <Route path="team" element={<Suspense fallback={<PageLoader />}><TeamPage /></Suspense>} />
+          <Route path="developers" element={<Suspense fallback={<PageLoader />}><DevelopersPage /></Suspense>} />
           <Route path="timeoff" element={<Suspense fallback={<PageLoader />}><TimeOffPage /></Suspense>} />
           <Route path="blockers" element={<Suspense fallback={<PageLoader />}><BlockersPage /></Suspense>} />
           <Route path="my-profile" element={<Suspense fallback={<PageLoader />}><EmployeePortalPage /></Suspense>} />

@@ -4,6 +4,7 @@ import { pluralRu } from "@/utils/plural";
 import {
   LayoutDashboard,
   Users,
+  Code2,
   Settings,
   Search,
   LogOut,
@@ -219,6 +220,7 @@ function getBlockForPath(path: string): string | null {
     path.startsWith("/all-tasks") ||
     path.startsWith("/saturn") ||
     path.startsWith("/team") ||
+    path.startsWith("/developers") ||
     path.startsWith("/dept-manager") ||
     path.startsWith("/timeoff") ||
     path.startsWith("/blockers")
@@ -710,6 +712,7 @@ export default function Layout() {
         ];
       if (seesAllProjects) {
         projectItems.push(
+          { path: "/developers", icon: Code2, label: "Разработчики" },
           { path: "/team", icon: Users, label: "Команда" },
           { path: "/timeoff", icon: Calendar, label: "Отпуска" },
           { path: "/blockers", icon: AlertTriangle, label: "Блокеры" },

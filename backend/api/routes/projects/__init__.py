@@ -27,6 +27,7 @@ from .comments import list_comments, create_comment, update_comment, delete_comm
 from .attachments import list_attachments, upload_attachment, download_attachment, delete_attachment
 from .ai_tasks import ai_parse_plan, ai_create_tasks
 from .triggers import test_trigger
+from .developers import get_developers
 
 # Register routes — specific paths before parameterized ones
 
@@ -36,6 +37,7 @@ router.add_api_route("/analytics/resources", get_resource_allocation, methods=["
 
 # All tasks across projects (before /{project_id})
 router.add_api_route("/all-tasks", get_all_tasks, methods=["GET"], tags=["project-tasks"])
+router.add_api_route("/developers", get_developers, methods=["GET"], tags=["project-analytics"])
 
 # AI task creation (before /{project_id} catch-all)
 router.add_api_route("/{project_id}/ai/parse-plan", ai_parse_plan, methods=["POST"], tags=["project-ai"])
