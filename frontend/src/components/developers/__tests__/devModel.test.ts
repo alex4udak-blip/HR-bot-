@@ -1,13 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { Developer } from "@/services/api/projects";
-import { agoLabel, heatCells, heatLevel, leagueOrder, matchesSearch, parsePeriod, projectProgress } from "../devModel";
+import { agoLabel, dayTitle, dayWeight, heatCells, heatLevel, matchesSearch, parsePeriod, projectProgress } from "../devModel";
 
 const dev = (p: Partial<Developer>): Developer =>
   ({
     user_id: 1, name: "Анна", telegram_username: null, telegram_linked: false,
     last_activity_at: null, last_message_at: null, active: true,
-    streak: { current: 0, best: 0 }, xp: { period: 0, week: 0 },
-    totals: { tasks_done: 0, tasks_open: 0, tasks_overdue: 0, messages: 0, project_messages: 0, reports: 0, reports_expected: 0, active_days: 0 },
+    totals: { tasks_done: 0, tasks_on_time: 0, tasks_open: 0, tasks_overdue: 0, messages: 0, project_messages: 0, reports: 0, reports_expected: 0, active_days: 0 },
     daily: [], projects: [], chats: [], ...p,
   }) as Developer;
 
@@ -27,11 +26,15 @@ describe("devModel", () => {
     expect(heatLevel(50, 50)).toBe(4);
   });
 
+  it("вес дня: задача > отчёт > сообщения, болтовня выше 10 не считается", () => {
+    expect(dayWeight({ tasks_done: 1, reports: 1, messages: 50 })).toBe(3 + 2 + 10);
+  });
+
   it("тепловая карта начинается с понедельника — до первого дня пустые клетки", () => {
     // 02.12.2026 — среда: перед ней два пустых места (пн, вт)
     const cells = heatCells([
-      { date: "2026-12-02", tasks_done: 1, messages: 0, reports: 0, xp: 10 },
-      { date: "2026-12-03", tasks_done: 0, messages: 0, reports: 0, xp: 0 },
+      { date: "2026-12-02", tasks_done: 1, messages: 0, reports: 0 },
+      { date: "2026-12-03", tasks_done: 0, messages: 0, reports: 0 },
     ]);
     expect(cells.slice(0, 2)).toEqual([null, null]);
     expect(cells[2]).toMatchObject({ date: "2026-12-02", level: 4 });
@@ -48,13 +51,9 @@ describe("devModel", () => {
     expect(agoLabel(new Date("2026-08-01T12:00:00").toISOString(), now)).toBe("давно");
   });
 
-  it("лига: очки недели, потом серия, потом имя", () => {
-    const order = leagueOrder([
-      dev({ user_id: 1, name: "Борис", xp: { period: 0, week: 30 }, streak: { current: 1, best: 1 } }),
-      dev({ user_id: 2, name: "Анна", xp: { period: 0, week: 30 }, streak: { current: 4, best: 4 } }),
-      dev({ user_id: 3, name: "Вера", xp: { period: 0, week: 80 } }),
-    ]);
-    expect(order.map((d) => d.name)).toEqual(["Вера", "Анна", "Борис"]);
+  it("подсказка клетки перечисляет, что было за день", () => {
+    expect(dayTitle({ date: "2026-11-30", tasks_done: 2, messages: 5, reports: 1 })).toMatch(/2 задачи · 5 сообщений · отчёт$/);
+    expect(dayTitle({ date: "2026-11-29", tasks_done: 0, messages: 0, reports: 0 })).toMatch(/нет активности$/);
   });
 
   it("поиск: имя, ник с @ и без, проект", () => {

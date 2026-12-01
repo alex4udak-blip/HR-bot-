@@ -16,30 +16,15 @@ from api.services.auth import create_access_token, hash_password
 
 # ── правила ──────────────────────────────────────────────────────────────────
 
-def test_streak_weekend_does_not_break_and_today_has_grace():
-    # пятница 27.11.2026, понедельник 30.11, вторник 01.12 — «сегодня» пустой
-    fri, mon = date(2026, 11, 27), date(2026, 11, 30)
-    thu = date(2026, 11, 26)
-    cur, best = act.streaks({thu, fri, mon}, today=date(2026, 12, 1))
-    assert (cur, best) == (3, 3)
-
-
-def test_streak_breaks_on_empty_workday():
-    cur, best = act.streaks({date(2026, 11, 23), date(2026, 11, 24), date(2026, 11, 26)}, today=date(2026, 11, 26))
-    assert (cur, best) == (1, 2)   # среда 25.11 пустая — серия оборвалась
-
-
-def test_streak_empty():
-    assert act.streaks(set(), today=date(2026, 12, 1)) == (0, 0)
-
-
-def test_xp_caps_chatter():
-    day = act.DayTotals(tasks_done=2, on_time=1, messages=100, reports=1)
-    assert day.xp == 2 * act.XP_TASK + act.XP_ON_TIME + act.XP_MESSAGES_DAY_CAP + act.XP_REPORT
-
-
 def test_workdays_between():
     assert act.workdays_between(date(2026, 11, 23), date(2026, 11, 29)) == 5
+
+
+def test_is_active_window():
+    now = datetime(2026, 12, 1, 12)
+    assert act.is_active(now - timedelta(days=act.ACTIVE_WINDOW_DAYS - 1), now)
+    assert not act.is_active(now - timedelta(days=act.ACTIVE_WINDOW_DAYS + 1), now)
+    assert not act.is_active(None, now)
 
 
 # ── ручка ───────────────────────────────────────────────────────────────────
@@ -121,8 +106,8 @@ async def test_owner_sees_developers_with_activity(client, db_session, organizat
     assert a["totals"]["reports"] == 1
     assert a["telegram_linked"] is True
     assert a["active"] is True
-    assert a["streak"]["current"] >= 1
-    assert a["xp"]["period"] == act.XP_TASK + act.XP_ON_TIME + 2 * act.XP_MESSAGE + act.XP_REPORT
+    assert a["totals"]["tasks_on_time"] == 1
+    assert "xp" not in a and "streak" not in a and "rules" not in data   # без игры (владелец)
     p = a["projects"][0]
     assert (p["name"], p["role"], p["tasks_done"], p["messages"]) == ("Saturn", "developer", 1, 1)
     assert p["deploys"] is None                  # Saturn в тестах не подключён

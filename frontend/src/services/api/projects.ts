@@ -728,7 +728,6 @@ export interface DeveloperDay {
   tasks_done: number;
   messages: number;
   reports: number;
-  xp: number;
 }
 
 export interface Developer {
@@ -739,10 +738,9 @@ export interface Developer {
   last_activity_at: string | null;
   last_message_at: string | null;
   active: boolean;
-  streak: { current: number; best: number };
-  xp: { period: number; week: number };
   totals: {
     tasks_done: number;
+    tasks_on_time: number;
     tasks_open: number;
     tasks_overdue: number;
     messages: number;
@@ -757,16 +755,10 @@ export interface Developer {
 }
 
 export interface DevelopersResponse {
-  period: { days: number; from: string; to: string; week_from: string };
+  period: { days: number; from: string; to: string };
   saturn: { connected: boolean };
-  rules: {
-    xp_task: number;
-    xp_on_time: number;
-    xp_report: number;
-    xp_message: number;
-    xp_messages_day_cap: number;
-    active_window_days: number;
-  };
+  /** Сколько дней тишины — ещё «активен». */
+  active_window_days: number;
   developers: Developer[];
 }
 

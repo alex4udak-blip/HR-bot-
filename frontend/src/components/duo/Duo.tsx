@@ -1,22 +1,61 @@
 /**
  * Компоненты стиля Duo (раздел «Проекты», 01.12.2026). Классы — styles/duo.css.
- * Новые страницы «Проектов» берут кнопки, плитки, прогресс и переключатели
- * отсюда, а не рисуют свои.
+ * Рабочий вид с анимациями в манере Duolingo (без игровых очков и лиг —
+ * владелец). Новые страницы «Проектов» берут плитки, прогресс, переключатели
+ * и счётчики отсюда, а не рисуют свои.
  */
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import clsx from "clsx";
 import { avatarColor, initials } from "@/components/developers/devModel";
 
-export type DuoTone = "green" | "blue" | "orange" | "red" | "yellow" | "purple";
+export type DuoTone = "green" | "blue" | "orange" | "red" | "purple";
 
 const TONE_VAR: Record<DuoTone, string> = {
   green: "var(--duo-green)",
   blue: "var(--duo-blue)",
   orange: "var(--duo-orange)",
   red: "var(--duo-red)",
-  yellow: "var(--duo-yellow)",
   purple: "var(--duo-purple)",
 };
+
+/** Порядковый номер для задержки анимации (--i в duo.css). */
+export const stagger = (i: number): CSSProperties => ({ ["--i" as string]: Math.min(i, 12) });
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+}
+
+/**
+ * Число «набегает» к значению (как счётчик в Duolingo): с нуля при появлении,
+ * от прежнего — при смене. Без анимации, если человек её отключил.
+ */
+export function DuoCount({ value, duration = 700 }: { value: number; duration?: number }) {
+  const [shown, setShown] = useState(prefersReducedMotion() ? value : 0);
+  const from = useRef(shown);
+  useEffect(() => {
+    if (prefersReducedMotion()) {
+      setShown(value);
+      return;
+    }
+    const start = performance.now();
+    const a = from.current;
+    let raf = 0;
+    const tick = (t: number) => {
+      const k = Math.min(1, (t - start) / duration);
+      const eased = 1 - Math.pow(1 - k, 3);
+      const v = Math.round(a + (value - a) * eased);
+      setShown(v);
+      if (k < 1) raf = requestAnimationFrame(tick);
+      else from.current = value;
+    };
+    raf = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(raf);
+      from.current = value;
+    };
+  }, [value, duration]);
+  return <span className="duo-num">{shown}</span>;
+}
 
 export function DuoPage({ children, className }: { children: ReactNode; className?: string }) {
   return <div className={clsx("duo", className)}>{children}</div>;
@@ -27,11 +66,14 @@ export function DuoProgress({
   tone = "green",
   small,
   label,
+  index = 0,
 }: {
   value: number;
   tone?: DuoTone;
   small?: boolean;
   label?: string;
+  /** Порядок на странице — прогресс-бары заполняются друг за другом. */
+  index?: number;
 }) {
   const v = Math.max(0, Math.min(100, Math.round(value)));
   return (
@@ -42,9 +84,9 @@ export function DuoProgress({
       aria-valuemin={0}
       aria-valuemax={100}
       aria-label={label}
-      style={{ ["--duo-progress-color" as string]: TONE_VAR[tone] }}
+      style={{ ["--duo-progress-color" as string]: TONE_VAR[tone], ...stagger(index) }}
     >
-      <span style={{ width: `${v}%`, minWidth: v > 0 ? 14 : 0 }} />
+      <span style={{ width: `${v}%`, minWidth: v > 0 ? 10 : 0 }} />
     </div>
   );
 }
@@ -53,7 +95,7 @@ export function DuoAvatar({ name, size = 44 }: { name: string; size?: number }) 
   return (
     <span
       className="duo-avatar"
-      style={{ width: size, height: size, fontSize: Math.round(size * 0.38), background: avatarColor(name) }}
+      style={{ width: size, height: size, fontSize: Math.round(size * 0.36), background: avatarColor(name) }}
       aria-hidden
     >
       {initials(name)}
@@ -67,15 +109,17 @@ export function DuoTile({
   value,
   label,
   hint,
+  index = 0,
 }: {
   icon: ReactNode;
   tone: DuoTone;
   value: ReactNode;
   label: string;
   hint?: string;
+  index?: number;
 }) {
   return (
-    <div className="duo-card duo-tile" title={hint}>
+    <div className="duo-card duo-tile duo-pop" title={hint} style={stagger(index)}>
       <span
         className="duo-tile__icon"
         style={{ background: `var(--duo-${tone}-soft)`, color: `var(--duo-${tone}-text)` }}
@@ -83,7 +127,7 @@ export function DuoTile({
         {icon}
       </span>
       <div style={{ minWidth: 0 }}>
-        <div className="duo-tile__value duo-num">{value}</div>
+        <div className="duo-tile__value">{typeof value === "number" ? <DuoCount value={value} /> : value}</div>
         <div className="duo-tile__label">{label}</div>
       </div>
     </div>

@@ -1,8 +1,8 @@
 /**
  * Чистая логика вкладки «Разработчики» (01.12.2026): уровни тепловой карты,
- * «когда был последний раз», лига недели, подписи. Под тестами
- * (__tests__/devModel.test.ts). Очки и серии считает сервер
- * (services/developer_activity.py) — здесь их не пересчитываем.
+ * «когда был последний раз», поиск, подписи. Под тестами
+ * (__tests__/devModel.test.ts). Игровой части (очки, серии, лига) нет —
+ * владелец: «больше официальный рабочий».
  */
 import type { Developer, DeveloperDay, DeveloperProject } from "@/services/api/projects";
 import { pluralRu } from "@/utils/plural";
@@ -15,31 +15,53 @@ export function parsePeriod(raw: string | null): Period {
   return (PERIODS as readonly number[]).includes(n) ? (n as Period) : 30;
 }
 
-/** Уровень клетки 0–4 по очкам дня относительно самого активного дня человека. */
-export function heatLevel(xp: number, maxXp: number): 0 | 1 | 2 | 3 | 4 {
-  if (xp <= 0 || maxXp <= 0) return 0;
-  const r = xp / maxXp;
+/**
+ * Насколько насыщенный день — только для цвета клетки, наружу не показывается.
+ * Задача весит больше отчёта, отчёт — больше сообщений; болтовня выше десяти
+ * сообщений день «ярче» не делает.
+ */
+export function dayWeight(d: Pick<DeveloperDay, "tasks_done" | "messages" | "reports">): number {
+  return d.tasks_done * 3 + d.reports * 2 + Math.min(d.messages, 10);
+}
+
+/** Уровень клетки 0–4 относительно самого насыщенного дня человека. */
+export function heatLevel(weight: number, maxWeight: number): 0 | 1 | 2 | 3 | 4 {
+  if (weight <= 0 || maxWeight <= 0) return 0;
+  const r = weight / maxWeight;
   if (r > 0.75) return 4;
   if (r > 0.5) return 3;
   if (r > 0.25) return 2;
   return 1;
 }
 
+export type HeatCell = { date: string; level: number; day: DeveloperDay } | null;
+
 /**
- * Клетки тепловой карты колонками по неделям (пн…вс), как на GitHub/Duolingo:
- * дни до первого понедельника — пустые клетки, чтобы строки совпадали с днями недели.
+ * Клетки тепловой карты колонками по неделям (пн…вс): дни до первого
+ * понедельника — пустые клетки, чтобы строки совпадали с днями недели.
  */
-export function heatCells(daily: DeveloperDay[]): Array<{ date: string; level: number; xp: number } | null> {
+export function heatCells(daily: DeveloperDay[]): HeatCell[] {
   if (!daily.length) return [];
-  const maxXp = Math.max(...daily.map((d) => d.xp));
+  const maxW = Math.max(...daily.map(dayWeight));
   const first = new Date(`${daily[0].date}T00:00:00`);
   const lead = (first.getDay() + 6) % 7; // пн = 0
-  const cells: Array<{ date: string; level: number; xp: number } | null> = Array(lead).fill(null);
-  for (const d of daily) cells.push({ date: d.date, level: heatLevel(d.xp, maxXp), xp: d.xp });
+  const cells: HeatCell[] = Array(lead).fill(null);
+  for (const d of daily) cells.push({ date: d.date, level: heatLevel(dayWeight(d), maxW), day: d });
   return cells;
 }
 
-/** «сегодня», «вчера», «3 дня назад», «2 недели назад», «давно». */
+/** Подсказка клетки: «пн, 30 ноября: 2 задачи · 5 сообщений · отчёт». */
+export function dayTitle(d: DeveloperDay): string {
+  const when = new Date(`${d.date}T00:00:00`).toLocaleDateString("ru-RU", { weekday: "short", day: "numeric", month: "long" });
+  const parts = [
+    d.tasks_done && `${d.tasks_done} ${pluralRu(d.tasks_done, "задача", "задачи", "задач")}`,
+    d.messages && `${d.messages} ${pluralRu(d.messages, "сообщение", "сообщения", "сообщений")}`,
+    d.reports && "отчёт",
+  ].filter(Boolean);
+  return `${when}: ${parts.length ? parts.join(" · ") : "нет активности"}`;
+}
+
+/** «только что», «3 часа назад», «вчера», «3 дня назад», «2 недели назад», «давно». */
 export function agoLabel(iso: string | null, now: Date = new Date()): string {
   if (!iso) return "ни разу";
   const at = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(iso) ? iso : `${iso}Z`);
@@ -62,16 +84,6 @@ function startOfDay(d: Date): Date {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate());
 }
 
-/** Лига недели: по очкам недели, при равенстве — по серии, потом по имени. */
-export function leagueOrder(devs: Developer[]): Developer[] {
-  return [...devs].sort(
-    (a, b) =>
-      b.xp.week - a.xp.week ||
-      b.streak.current - a.streak.current ||
-      a.name.localeCompare(b.name, "ru"),
-  );
-}
-
 /** Доля закрытых задач проекта у человека: закрыто за период / (закрыто + открыто). */
 export function projectProgress(p: DeveloperProject): number {
   const total = p.tasks_done + p.tasks_open;
@@ -85,8 +97,8 @@ export const ROLE_LABEL: Record<string, string> = {
   observer: "Наблюдатель",
 };
 
-/** Цвет аватара — стабильно по имени, из палитры Duo. */
-const AVATAR_COLORS = ["#58cc02", "#1cb0f6", "#ff9600", "#ce82ff", "#ff4b4b", "#2b70c9", "#00cd9c", "#ffc800"];
+/** Цвет аватара — стабильно по имени, из спокойной палитры. */
+const AVATAR_COLORS = ["#4f9d2d", "#1d8fd1", "#d98a1c", "#8b5fc7", "#d2524f", "#2b70c9", "#16947a", "#b8901a"];
 export function avatarColor(name: string): string {
   let h = 0;
   for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;

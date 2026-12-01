@@ -71,7 +71,6 @@ async def get_developers(
     today = _day(now)
     start = today - timedelta(days=days - 1)
     start_dt = datetime.combine(start, datetime.min.time()) - DAY_SHIFT
-    week_from = act.week_start(today)
 
     # --- Кто разработчик: роль developer хотя бы в одном проекте организации.
     member_q = (
@@ -84,7 +83,8 @@ async def get_developers(
     if visible is not None:
         dev_ids &= visible
     if not dev_ids:
-        return {"period": {"days": days, "from": start, "to": today}, "saturn": {"connected": saturn_connected()}, "developers": []}
+        return {"period": {"days": days, "from": start, "to": today}, "saturn": {"connected": saturn_connected()},
+                "active_window_days": act.ACTIVE_WINDOW_DAYS, "developers": []}
 
     users = {u.id: u for u in (await db.execute(select(User).where(User.id.in_(dev_ids)))).scalars().all()}
     role_of: dict[tuple[int, int], str] = {
@@ -105,6 +105,7 @@ async def get_developers(
     )).scalars().all()} if project_ids else {}
 
     activity: dict[int, act.Activity] = defaultdict(act.Activity)
+    on_time: dict[int, int] = defaultdict(int)
     # per (user, project)
     pstat: dict[tuple[int, int], dict] = defaultdict(lambda: {
         "tasks_done": 0, "tasks_open": 0, "tasks_overdue": 0, "tasks_total": 0,
@@ -130,10 +131,9 @@ async def get_developers(
             activity[t.assignee_id].touch(t.completed_at)
             if t.completed_at >= start_dt:
                 s["tasks_done"] += 1
-                day = activity[t.assignee_id].day(_day(t.completed_at))
-                day.tasks_done += 1
+                activity[t.assignee_id].day(_day(t.completed_at)).tasks_done += 1
                 if t.due_date and _day(t.completed_at) <= _day(t.due_date):
-                    day.on_time += 1
+                    on_time[t.assignee_id] += 1
 
     # --- Сообщения в Telegram: по привязанному аккаунту или по нику.
     by_tg: dict[int, int] = {}
@@ -236,13 +236,12 @@ async def get_developers(
         if uid in last_msg:
             a.touch(last_msg[uid])
         active_days = {d for d, t in a.days.items() if t.active}
-        cur, best = act.streaks(active_days, today)
         daily = []
         d = start
         while d <= today:
             t = a.days.get(d) or act.DayTotals()
             daily.append({"date": d, "tasks_done": t.tasks_done, "messages": t.messages,
-                          "reports": t.reports, "xp": t.xp})
+                          "reports": t.reports})
             d += timedelta(days=1)
         user_projects = []
         for pid in sorted({p for (x, p) in list(pstat) + list(role_of) if x == uid}):
@@ -259,6 +258,7 @@ async def get_developers(
                                           -(x["tasks_done"] + x["messages"]), x["name"].lower()))
         totals = {
             "tasks_done": sum(x.tasks_done for d0, x in a.days.items() if d0 >= start),
+            "tasks_on_time": on_time[uid],
             "tasks_open": sum(x["tasks_open"] for x in user_projects),
             "tasks_overdue": sum(x["tasks_overdue"] for x in user_projects),
             "messages": sum(x.messages for d0, x in a.days.items() if d0 >= start),
@@ -276,18 +276,14 @@ async def get_developers(
             "last_activity_at": a.last_at,
             "last_message_at": last_msg.get(uid),
             "active": act.is_active(a.last_at, now),
-            "streak": {"current": cur, "best": best},
-            "xp": {"period": a.xp_between(start, today), "week": a.xp_between(week_from, today)},
             "totals": totals,
             "daily": daily,
             "projects": user_projects,
             "chats": [{"chat_id": cid, "name": chat_names.get(cid), "messages": n} for cid, n in top_chats],
         })
     return {
-        "period": {"days": days, "from": start, "to": today, "week_from": week_from},
+        "period": {"days": days, "from": start, "to": today},
         "saturn": {"connected": deploys is not None},
-        "rules": {"xp_task": act.XP_TASK, "xp_on_time": act.XP_ON_TIME, "xp_report": act.XP_REPORT,
-                  "xp_message": act.XP_MESSAGE, "xp_messages_day_cap": act.XP_MESSAGES_DAY_CAP,
-                  "active_window_days": act.ACTIVE_WINDOW_DAYS},
+        "active_window_days": act.ACTIVE_WINDOW_DAYS,
         "developers": result,
     }

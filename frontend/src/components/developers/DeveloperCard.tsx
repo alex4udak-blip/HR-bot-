@@ -1,100 +1,97 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import {
-  AlertTriangle, CheckCircle2, ChevronDown, Flame, MessageCircle, Rocket, ScrollText, Zap,
+  AlertTriangle, CheckCircle2, ChevronDown, CircleDot, MessageCircle, Rocket, ScrollText, XCircle,
 } from "lucide-react";
 import type { Developer, DeveloperProject } from "@/services/api/projects";
-import { DuoAvatar, DuoPill, DuoProgress } from "@/components/duo/Duo";
+import { DuoAvatar, DuoCount, DuoPill, DuoProgress, stagger } from "@/components/duo/Duo";
 import { pluralRu } from "@/utils/plural";
-import { agoLabel, heatCells, projectProgress, ROLE_LABEL } from "./devModel";
+import { agoLabel, dayTitle, heatCells, projectProgress, ROLE_LABEL } from "./devModel";
 
-function Stat({ icon, value, label, tone }: { icon: React.ReactNode; value: number | string; label: string; tone: string }) {
+function Stat({ icon, value, label, tone }: { icon: ReactNode; value: ReactNode; label: string; tone: string }) {
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-      <span style={{ color: `var(--duo-${tone})`, display: "inline-flex" }}>{icon}</span>
+    <div style={{ display: "flex", alignItems: "flex-start", gap: 10, minWidth: 0 }}>
+      <span style={{ color: `var(--duo-${tone})`, display: "inline-flex", marginTop: 2 }}>{icon}</span>
       <div style={{ minWidth: 0 }}>
-        <div className="duo-num" style={{ fontSize: 18, fontWeight: 900, color: "var(--duo-text-strong)", lineHeight: 1.1 }}>{value}</div>
-        <div style={{ fontSize: 12, fontWeight: 800, color: "var(--duo-muted)" }}>{label}</div>
+        <div style={{ fontSize: 20, fontWeight: 600, color: "var(--duo-text-strong)", lineHeight: 1.1 }}>{value}</div>
+        <div style={{ fontSize: 12, color: "var(--duo-muted)", marginTop: 3, lineHeight: 1.3 }}>{label}</div>
       </div>
     </div>
   );
 }
 
-function DeployLine({ p, saturnConnected }: { p: DeveloperProject; saturnConnected: boolean }) {
-  if (!saturnConnected) return null;
+function DeployLine({ p }: { p: DeveloperProject }) {
   if (!p.deploys) {
     return <span style={{ fontSize: 12, color: "var(--duo-faint)" }}>Saturn: проект не связан</span>;
   }
   const d = p.deploys;
   const ok = d.last_status === "finished" || d.last_status === "success";
   return (
-    <span style={{ fontSize: 12, fontWeight: 800, color: "var(--duo-muted)", display: "inline-flex", alignItems: "center", gap: 5 }}
-      title={d.last_message ? `Последний: ${d.last_message}` : undefined}>
+    <span style={{ fontSize: 12, color: "var(--duo-muted)", display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}
+      title={d.last_message ? `Последний деплой: ${d.last_message}` : undefined}>
       <Rocket size={14} style={{ color: "var(--duo-purple)" }} />
-      {d.count} {pluralRu(d.count, "деплой", "деплоя", "деплоев")}
+      {d.count} {pluralRu(d.count, "деплой", "деплоя", "деплоев")} за период
       {d.failed > 0 && <span style={{ color: "var(--duo-red-text)" }}>· {d.failed} с ошибкой</span>}
       {d.last_at && (
-        <span>
-          · последний {ok ? "✓" : "✗"} {agoLabel(d.last_at)}
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+          · последний
+          {ok ? <CheckCircle2 size={13} style={{ color: "var(--duo-green)" }} /> : <XCircle size={13} style={{ color: "var(--duo-red)" }} />}
+          {agoLabel(d.last_at)}
         </span>
       )}
     </span>
   );
 }
 
-export function DeveloperCard({ dev, saturnConnected }: { dev: Developer; saturnConnected: boolean }) {
+function isWeekend(iso: string): boolean {
+  const d = new Date(`${iso}T00:00:00`).getDay();
+  return d === 0 || d === 6;
+}
+
+function shortDate(iso?: string): string {
+  return iso ? new Date(`${iso}T00:00:00`).toLocaleDateString("ru-RU", { day: "numeric", month: "short" }) : "";
+}
+
+export function DeveloperCard({ dev, saturnConnected, index }: { dev: Developer; saturnConnected: boolean; index: number }) {
   const [showChats, setShowChats] = useState(false);
   const cells = heatCells(dev.daily);
   const t = dev.totals;
   return (
-    <article className="duo-card duo-card--pad" style={{ opacity: dev.active ? 1 : 0.72 }} aria-label={dev.name}>
+    <article className="duo-card duo-card--pad duo-card--lift duo-pop duo-cq" style={{ ...stagger(index), opacity: dev.active ? undefined : 0.78 }} aria-label={dev.name}>
       {/* Шапка */}
-      <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
-        <DuoAvatar name={dev.name} size={52} />
-        <div style={{ flex: "1 1 180px", minWidth: 0 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+        <DuoAvatar name={dev.name} size={48} />
+        <div style={{ flex: 1, minWidth: 0 }}>
           <h3 className="duo-h3" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{dev.name}</h3>
-          <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", marginTop: 4 }}>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 5 }}>
             {dev.active ? (
-              <DuoPill tone="green">● Активен · {agoLabel(dev.last_activity_at)}</DuoPill>
+              <DuoPill tone="green"><span className="duo-live-dot" /> Активен · {agoLabel(dev.last_activity_at)}</DuoPill>
             ) : (
-              <DuoPill>Тишина · {agoLabel(dev.last_activity_at)}</DuoPill>
+              <DuoPill>Нет активности · {agoLabel(dev.last_activity_at)}</DuoPill>
             )}
             {dev.telegram_username && (
               <span style={{ fontSize: 13, color: "var(--duo-muted)" }}>@{dev.telegram_username}</span>
             )}
             {!dev.telegram_linked && !dev.telegram_username && (
-              <DuoPill tone="red" title="Сообщения из чатов этому человеку не засчитываются: в профиле нет ни привязанного Telegram, ни ника">
-                <AlertTriangle size={13} /> Telegram не привязан
+              <DuoPill tone="red" title="Сообщения из чатов не засчитываются: в профиле нет ни привязанного Telegram, ни ника">
+                <AlertTriangle size={12} /> Telegram не привязан
               </DuoPill>
             )}
           </div>
         </div>
-        <div style={{ display: "flex", gap: 16, alignItems: "center" }}>
-          <span className="duo-counter" title={`Дней подряд с активностью (выходные не обрывают). Лучшая серия — ${dev.streak.best}`}
-            style={{ color: dev.streak.current ? "var(--duo-orange)" : "var(--duo-faint)" }}>
-            <Flame size={24} fill="currentColor" strokeWidth={1.5} />
-            <span className="duo-num">{dev.streak.current}</span>
-          </span>
-          <span className="duo-counter" title="Очки за период" style={{ color: "var(--duo-yellow-text)" }}>
-            <Zap size={24} fill="var(--duo-yellow)" stroke="var(--duo-yellow-shadow)" strokeWidth={1.5} />
-            <span className="duo-num">{dev.xp.period}</span>
-            <span style={{ fontSize: 13, fontWeight: 800, color: "var(--duo-muted)" }}>XP</span>
-          </span>
-        </div>
       </div>
 
       {/* Показатели */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: 14, marginTop: 18 }}>
-        <Stat icon={<CheckCircle2 size={22} />} tone="green" value={t.tasks_done} label="закрыто задач" />
-        <Stat
-          icon={<AlertTriangle size={22} />}
-          tone={t.tasks_overdue ? "red" : "faint"}
-          value={t.tasks_overdue ? `${t.tasks_open} · ${t.tasks_overdue}!` : t.tasks_open}
-          label={t.tasks_overdue ? "открыто · просрочено" : "открыто задач"}
-        />
-        <Stat icon={<MessageCircle size={22} />} tone="blue" value={t.messages}
+      <div className="duo-stats" style={{ marginTop: 18 }}>
+        <Stat icon={<CheckCircle2 size={20} />} tone="green" value={<DuoCount value={t.tasks_done} />}
+          label={t.tasks_done ? `закрыто задач · ${t.tasks_on_time} в срок` : "закрыто задач"} />
+        <Stat icon={<CircleDot size={20} />} tone={t.tasks_overdue ? "red" : "blue"} value={<DuoCount value={t.tasks_open} />}
+          label={t.tasks_overdue ? `в работе · ${t.tasks_overdue} просрочено` : "в работе"} />
+        <Stat icon={<MessageCircle size={20} />} tone="blue" value={<DuoCount value={t.messages} />}
           label={`сообщений · ${t.project_messages} в чатах проектов`} />
-        <Stat icon={<ScrollText size={22} />} tone="orange" value={`${t.reports}/${t.reports_expected}`} label="вечерних отчётов" />
+        <Stat icon={<ScrollText size={20} />} tone="orange"
+          value={<><DuoCount value={t.reports} /><span style={{ color: "var(--duo-faint)", fontWeight: 500 }}> / {t.reports_expected}</span></>}
+          label="вечерних отчётов" />
       </div>
 
       {/* Тепловая карта */}
@@ -102,49 +99,66 @@ export function DeveloperCard({ dev, saturnConnected }: { dev: Developer; saturn
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 8 }}>
           <span className="duo-label">Активность по дням</span>
           <span style={{ fontSize: 12, color: "var(--duo-faint)" }}>
-            {t.active_days} {pluralRu(t.active_days, "день", "дня", "дней")} с делом
+            {t.active_days} из {dev.daily.length} {pluralRu(dev.daily.length, "дня", "дней", "дней")}
           </span>
         </div>
-        <div style={{ overflowX: "auto", paddingBottom: 2 }}>
-          <div className="duo-heat" aria-label="Активность по дням">
-            {cells.map((c, i) =>
-              c ? (
-                <i key={c.date} data-l={c.level}
-                  title={`${new Date(`${c.date}T00:00:00`).toLocaleDateString("ru-RU", { day: "numeric", month: "long", weekday: "short" })}: ${c.xp} XP`} />
-              ) : (
-                <i key={`e${i}`} data-empty />
-              ),
-            )}
+        {dev.daily.length <= 31 ? (
+          <>
+            <div className="duo-heat-row" aria-label="Активность по дням">
+              {cells.filter(Boolean).map((c, i) => (
+                <i key={c!.date} data-l={c!.level} title={dayTitle(c!.day)} style={{ ["--c" as string]: i }}
+                  {...(isWeekend(c!.date) ? { "data-weekend": "" } : {})} />
+              ))}
+            </div>
+            <div className="duo-heat-axis">
+              <span>{shortDate(dev.daily[0]?.date)}</span>
+              <span>{shortDate(dev.daily[dev.daily.length - 1]?.date)}</span>
+            </div>
+          </>
+        ) : (
+          <div style={{ overflowX: "auto", paddingBottom: 2 }}>
+            <div className="duo-heat" aria-label="Активность по дням">
+              {cells.map((c, i) =>
+                c ? (
+                  <i key={c.date} data-l={c.level} title={dayTitle(c.day)} style={{ ["--c" as string]: i }} />
+                ) : (
+                  <i key={`e${i}`} data-empty />
+                ),
+              )}
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* Проекты */}
       <div style={{ marginTop: 18 }}>
-        <div className="duo-label" style={{ marginBottom: 8 }}>Проекты</div>
+        <div className="duo-label" style={{ marginBottom: 10 }}>Проекты</div>
         {dev.projects.length === 0 && <div className="duo-sub">Нет проектов</div>}
-        <div style={{ display: "grid", gap: 10 }}>
-          {dev.projects.map((p) => (
+        <div style={{ display: "grid", gap: 12 }}>
+          {dev.projects.map((p, pi) => (
             <div key={p.project_id} style={{ display: "grid", gap: 6 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                 <span style={{
-                  width: 26, height: 26, borderRadius: 8, flex: "none", display: "inline-flex", alignItems: "center",
-                  justifyContent: "center", background: p.color || "var(--duo-blue)", color: "#fff", fontSize: 10, fontWeight: 900,
+                  width: 24, height: 24, borderRadius: 7, flex: "none", display: "inline-flex", alignItems: "center",
+                  justifyContent: "center", background: p.color || "var(--duo-blue)", color: "#fff", fontSize: 9, fontWeight: 600,
                 }}>
                   {(p.prefix || p.name).slice(0, 3).toUpperCase()}
                 </span>
-                <Link to={`/projects/${p.project_id}`} className="duo-h3"
-                  style={{ fontSize: 15, textDecoration: "none", color: "var(--duo-text-strong)" }}>
+                <Link to={`/projects/${p.project_id}`}
+                  style={{ fontSize: 14, fontWeight: 500, textDecoration: "none", color: "var(--duo-text-strong)" }}>
                   {p.name}
                 </Link>
                 {p.role && <DuoPill tone={p.role === "developer" ? "blue" : undefined}>{ROLE_LABEL[p.role] || p.role}</DuoPill>}
-                <span style={{ marginLeft: "auto", fontSize: 13, fontWeight: 800, color: "var(--duo-muted)" }} className="duo-num">
-                  {p.tasks_done} ✓ · {p.tasks_open} в работе{p.tasks_overdue ? ` · ${p.tasks_overdue} просрочено` : ""} · {p.messages} 💬
+                <span className="duo-figs duo-num" style={{ marginLeft: "auto" }}>
+                  <span title="Закрыто за период"><CheckCircle2 size={13} style={{ color: "var(--duo-green)" }} />{p.tasks_done} закрыто</span>
+                  <span title="В работе">{p.tasks_open} в работе</span>
+                  {p.tasks_overdue > 0 && <span style={{ color: "var(--duo-red-text)" }}>{p.tasks_overdue} просрочено</span>}
+                  <span title="Сообщений в чате проекта"><MessageCircle size={13} />{p.messages}</span>
                 </span>
               </div>
-              <DuoProgress value={projectProgress(p)} small tone={p.tasks_overdue ? "orange" : "green"}
+              <DuoProgress value={projectProgress(p)} small index={index + pi} tone={p.tasks_overdue ? "orange" : "green"}
                 label={`${p.name}: закрыто ${p.tasks_done} из ${p.tasks_done + p.tasks_open}`} />
-              <DeployLine p={p} saturnConnected={saturnConnected} />
+              {saturnConnected && <DeployLine p={p} />}
             </div>
           ))}
         </div>
@@ -152,17 +166,20 @@ export function DeveloperCard({ dev, saturnConnected }: { dev: Developer; saturn
 
       {/* Чаты */}
       {dev.chats.length > 0 && (
-        <div style={{ marginTop: 14 }}>
+        <div style={{ marginTop: 12 }}>
           <button type="button" className="duo-btn duo-btn--ghost duo-btn--sm" onClick={() => setShowChats((v) => !v)}
             aria-expanded={showChats} style={{ marginBottom: 0, paddingLeft: 0 }}>
-            Где пишет <ChevronDown size={16} style={{ transform: showChats ? "rotate(180deg)" : undefined }} />
+            В каких чатах пишет
+            <ChevronDown size={16} style={{ transition: "transform .2s", transform: showChats ? "rotate(180deg)" : undefined }} />
           </button>
           {showChats && (
-            <ul style={{ listStyle: "none", padding: 0, margin: "6px 0 0", display: "grid", gap: 6 }}>
+            <ul className="duo-pop" style={{ listStyle: "none", padding: 0, margin: "4px 0 0", display: "grid", gap: 6 }}>
               {dev.chats.map((c) => (
-                <li key={c.chat_id} style={{ display: "flex", justifyContent: "space-between", fontSize: 14 }}>
+                <li key={c.chat_id} style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: 13 }}>
                   <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.name || "Чат без названия"}</span>
-                  <span className="duo-num" style={{ color: "var(--duo-muted)", fontWeight: 800 }}>{c.messages}</span>
+                  <span className="duo-num" style={{ color: "var(--duo-muted)" }}>
+                    {c.messages} {pluralRu(c.messages, "сообщение", "сообщения", "сообщений")}
+                  </span>
                 </li>
               ))}
             </ul>
