@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 import httpx
@@ -43,9 +43,13 @@ def _parse_dt(value: Optional[str]) -> Optional[datetime]:
     if not value:
         return None
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00")).replace(tzinfo=None)
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
+    # В базе всё — UTC без пояса; время со смещением («+03:00») сначала в UTC.
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
 
 
 async def _fetch_app(client: httpx.AsyncClient, app_uuid: str) -> list[dict]:
@@ -88,7 +92,8 @@ async def deploys_by_project(db: AsyncSession, project_ids: list[int]) -> Option
     )).all()
     if not rows:
         return {}
-    out: dict[int, list[dict]] = {pid: [] for pid, _ in rows}
+    out: dict[int, Optional[list[dict]]] = {pid: [] for pid, _ in rows}
+    ok: set[int] = set()
     try:
         async with httpx.AsyncClient(timeout=15) as client:
             results = await asyncio.gather(
@@ -101,7 +106,12 @@ async def deploys_by_project(db: AsyncSession, project_ids: list[int]) -> Option
         if isinstance(res, Exception):
             logger.warning("SATURN_DEPLOYS: приложение %s — %s", uuid, res)
             continue
+        ok.add(pid)
         out[pid].extend(res)
     for pid in out:
-        out[pid].sort(key=lambda d: d["at"] or datetime.min, reverse=True)
+        if pid not in ok:
+            # Ни одно приложение проекта не ответило: «нет данных», а не «0 деплоев».
+            out[pid] = None
+        else:
+            out[pid].sort(key=lambda d: d["at"] or datetime.min, reverse=True)
     return out

@@ -1,12 +1,12 @@
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import {
-  AlertTriangle, CheckCircle2, ChevronDown, CircleDot, MessageCircle, Rocket, ScrollText, XCircle,
+  AlertTriangle, CheckCircle2, ChevronDown, CircleDot, Loader2, MessageCircle, MinusCircle, Rocket, ScrollText, XCircle,
 } from "lucide-react";
 import type { Developer, DeveloperProject } from "@/services/api/projects";
 import { DuoAvatar, DuoCount, DuoPill, DuoProgress, stagger } from "@/components/duo/Duo";
 import { pluralRu } from "@/utils/plural";
-import { agoLabel, dayTitle, heatCells, projectProgress, ROLE_LABEL } from "./devModel";
+import { agoLabel, dayTitle, deployState, heatCells, projectProgress, ROLE_LABEL } from "./devModel";
 
 function Stat({ icon, value, label, tone }: { icon: ReactNode; value: ReactNode; label: string; tone: string }) {
   return (
@@ -25,7 +25,11 @@ function DeployLine({ p }: { p: DeveloperProject }) {
     return <span style={{ fontSize: 12, color: "var(--duo-faint)" }}>Saturn: проект не связан</span>;
   }
   const d = p.deploys;
-  const ok = d.last_status === "finished" || d.last_status === "success";
+  if (d.unavailable) {
+    return <span style={{ fontSize: 12, color: "var(--duo-faint)" }}>Saturn не ответил — деплои не загрузились</span>;
+  }
+  // Идущий или стоящий в очереди деплой — не ошибка (раньше рисовался красным крестиком).
+  const state = deployState(d.last_status);
   return (
     <span style={{ fontSize: 12, color: "var(--duo-muted)", display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}
       title={d.last_message ? `Последний деплой: ${d.last_message}` : undefined}>
@@ -35,7 +39,10 @@ function DeployLine({ p }: { p: DeveloperProject }) {
       {d.last_at && (
         <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
           · последний
-          {ok ? <CheckCircle2 size={13} style={{ color: "var(--duo-green)" }} /> : <XCircle size={13} style={{ color: "var(--duo-red)" }} />}
+          {state === "ok" && <CheckCircle2 size={13} style={{ color: "var(--duo-green)" }} aria-label="успешно" />}
+          {state === "failed" && <XCircle size={13} style={{ color: "var(--duo-red)" }} aria-label="с ошибкой" />}
+          {state === "running" && <Loader2 size={13} style={{ color: "var(--duo-blue)" }} aria-label="идёт" />}
+          {state === "other" && <MinusCircle size={13} style={{ color: "var(--duo-faint)" }} aria-label={d.last_status || ""} />}
           {agoLabel(d.last_at)}
         </span>
       )}
@@ -57,7 +64,7 @@ export function DeveloperCard({ dev, saturnConnected, index }: { dev: Developer;
   const cells = heatCells(dev.daily);
   const t = dev.totals;
   return (
-    <article className="duo-card duo-card--pad duo-card--lift duo-pop duo-cq" style={{ ...stagger(index), opacity: dev.active ? undefined : 0.78 }} aria-label={dev.name}>
+    <article className={`duo-card duo-card--pad duo-card--lift duo-pop duo-cq${dev.active ? "" : " duo-card--quiet"}`} style={stagger(index)} aria-label={dev.name}>
       {/* Шапка */}
       <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
         <DuoAvatar name={dev.name} size={48} />

@@ -28,6 +28,9 @@ from .common import (
 # команды — московские. Сообщение в 01:30 по Москве — это уже следующий день.
 DAY_SHIFT = timedelta(hours=3)
 CLOSED = {TaskStatus.done.value, TaskStatus.cancelled.value}
+# Статусы Saturn (Coolify): finished, failed, in_progress, queued, cancelled-by-user.
+# Идущий или стоящий в очереди деплой — не ошибка.
+FAILED_DEPLOY = {"failed", "error"}
 
 
 def _sv(v) -> str:
@@ -86,7 +89,11 @@ async def get_developers(
         return {"period": {"days": days, "from": start, "to": today}, "saturn": {"connected": saturn_connected()},
                 "active_window_days": act.ACTIVE_WINDOW_DAYS, "developers": []}
 
-    users = {u.id: u for u in (await db.execute(select(User).where(User.id.in_(dev_ids)))).scalars().all()}
+    # Выключенный аккаунт (ушёл из компании) — не разработчик, хоть роль в проекте и осталась.
+    users = {u.id: u for u in (await db.execute(
+        select(User).where(User.id.in_(dev_ids), User.is_active.isnot(False))
+    )).scalars().all()}
+    dev_ids &= set(users)
     role_of: dict[tuple[int, int], str] = {
         (m.user_id, m.project_id): _sv(m.role) for m in memberships if m.user_id in dev_ids
     }
@@ -124,7 +131,9 @@ async def get_developers(
         status = _sv(t.status)
         if status not in CLOSED:
             s["tasks_open"] += 1
-            if t.due_date and t.due_date < now:
+            # Срок «2 декабря» хранится полуночью: просрочена задача со СЛЕДУЮЩЕГО дня,
+            # а не с 03:00 дня срока (так считает и «в срок» ниже).
+            if t.due_date and _day(t.due_date) < today:
                 s["tasks_overdue"] += 1
         if status == TaskStatus.done.value and t.completed_at:
             bump_last(key, t.completed_at)
@@ -216,11 +225,14 @@ async def get_developers(
         if deploys is None or pid not in deploys:
             return None
         items = deploys[pid]
+        if items is None:   # Saturn не ответил по этому проекту — не «0 деплоев»
+            return {"unavailable": True, "count": 0, "failed": 0, "last_at": None,
+                    "last_status": None, "last_message": None}
         in_period = [d for d in items if d["at"] and d["at"] >= start_dt]
         last = items[0] if items else None
         return {
             "count": len(in_period),
-            "failed": sum(1 for d in in_period if d["status"] not in ("finished", "success")),
+            "failed": sum(1 for d in in_period if d["status"] in FAILED_DEPLOY),
             "last_at": last["at"] if last else None,
             "last_status": last["status"] if last else None,
             "last_message": last["message"] if last else None,

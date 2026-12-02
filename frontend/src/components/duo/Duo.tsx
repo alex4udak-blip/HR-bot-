@@ -31,28 +31,28 @@ function prefersReducedMotion(): boolean {
  */
 export function DuoCount({ value, duration = 700 }: { value: number; duration?: number }) {
   const [shown, setShown] = useState(prefersReducedMotion() ? value : 0);
-  const from = useRef(shown);
+  // Что СЕЙЧАС на экране: новое значение посреди счёта продолжает с него, а не
+  // прыгает к прежней цели (было: cleanup ставил старую цель как старт).
+  const current = useRef(shown);
   useEffect(() => {
-    if (prefersReducedMotion()) {
+    if (prefersReducedMotion() || current.current === value) {
+      current.current = value;
       setShown(value);
       return;
     }
     const start = performance.now();
-    const a = from.current;
+    const a = current.current;
     let raf = 0;
     const tick = (t: number) => {
       const k = Math.min(1, (t - start) / duration);
       const eased = 1 - Math.pow(1 - k, 3);
       const v = Math.round(a + (value - a) * eased);
+      current.current = v;
       setShown(v);
       if (k < 1) raf = requestAnimationFrame(tick);
-      else from.current = value;
     };
     raf = requestAnimationFrame(tick);
-    return () => {
-      cancelAnimationFrame(raf);
-      from.current = value;
-    };
+    return () => cancelAnimationFrame(raf);
   }, [value, duration]);
   return <span className="duo-num">{shown}</span>;
 }

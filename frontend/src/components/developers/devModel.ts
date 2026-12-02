@@ -90,6 +90,14 @@ export function projectProgress(p: DeveloperProject): number {
   return total ? Math.round((p.tasks_done / total) * 100) : 0;
 }
 
+/** Статус деплоя Saturn (Coolify): finished, failed, in_progress, queued, cancelled-by-user. */
+export function deployState(status: string | null): "ok" | "failed" | "running" | "other" {
+  if (status === "finished" || status === "success") return "ok";
+  if (status === "failed" || status === "error") return "failed";
+  if (status === "in_progress" || status === "queued") return "running";
+  return "other";
+}
+
 export const ROLE_LABEL: Record<string, string> = {
   developer: "Разработчик",
   manager: "Менеджер",

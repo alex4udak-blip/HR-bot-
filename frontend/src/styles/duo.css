@@ -110,11 +110,17 @@ html[data-theme="dark"] .duo {
   transition: border-color 0.15s ease, transform 0.2s ease, box-shadow 0.2s ease;
 }
 .duo-card--pad { padding: 20px; }
+.duo-card--lift { transition: border-color 0.15s ease, translate 0.2s ease, box-shadow 0.2s ease; }
+/* Подъём — свойством translate, а не transform: transform держит анимация
+   duo-pop (fill-mode both) и перебивала наведение — карточка не поднималась. */
 .duo-card--lift:hover {
   border-color: var(--duo-border-strong);
-  transform: translateY(-2px);
+  translate: 0 -2px;
   box-shadow: 0 6px 0 -2px var(--duo-border);
 }
+/* Неактивный разработчик — приглушён. opacity у самой карточки занята той же
+   анимацией появления, поэтому приглушаем содержимое. */
+.duo-card--quiet > * { opacity: 0.72; }
 .duo-pop {
   animation: duo-pop 0.5s var(--duo-spring) both;
   animation-delay: calc(var(--i, 0) * 60ms);
@@ -324,17 +330,18 @@ html[data-theme="dark"] .duo {
 
 /* ── Тепловая карта: клетки «впрыгивают» по очереди ─────────────────────── */
 .duo-heat { display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, 13px); grid-auto-columns: 13px; justify-content: start; gap: 3px; }
-.duo-heat i {
-  width: 13px;
-  height: 13px;
-  border-radius: 4px;
+/* Клетки «впрыгивают» (transform в анимации), наведение — свойством scale:
+   transform держит анимация с fill-mode both, и наведение не срабатывало. */
+.duo-heat i,
+.duo-heat-row i {
   background: var(--duo-heat-0);
   display: block;
   animation: duo-cell 0.35s var(--duo-spring) both;
   animation-delay: calc(var(--c, 0) * 6ms + 200ms);
-  transition: transform 0.12s ease;
+  transition: scale 0.12s ease;
 }
-.duo-heat i:hover { transform: scale(1.35); }
+.duo-heat i { width: 13px; height: 13px; border-radius: 4px; }
+.duo-heat i:hover { scale: 1.35; }
 .duo-heat i[data-l="1"] { background: var(--duo-heat-1); }
 .duo-heat i[data-l="2"] { background: var(--duo-heat-2); }
 .duo-heat i[data-l="3"] { background: var(--duo-heat-3); }
@@ -350,9 +357,7 @@ html[data-theme="dark"] .duo {
 .duo-heat-row i { flex: 1 1 0; max-width: 26px; height: 22px; border-radius: 5px; }
 .duo-heat-row i[data-weekend] { opacity: 0.75; }
 .duo-heat-axis { display: flex; justify-content: space-between; font-size: 11px; color: var(--duo-faint); margin-top: 6px; }
-.duo-heat-row i,
-.duo-heat i { background: var(--duo-heat-0); display: block; animation: duo-cell 0.35s var(--duo-spring) both; animation-delay: calc(var(--c, 0) * 6ms + 200ms); transition: transform 0.12s ease; }
-.duo-heat-row i:hover { transform: scale(1.18); }
+.duo-heat-row i:hover { scale: 1.18; }
 .duo-heat-row i[data-l="1"] { background: var(--duo-heat-1); }
 .duo-heat-row i[data-l="2"] { background: var(--duo-heat-2); }
 .duo-heat-row i[data-l="3"] { background: var(--duo-heat-3); }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Developer } from "@/services/api/projects";
-import { agoLabel, dayTitle, dayWeight, heatCells, heatLevel, matchesSearch, parsePeriod, projectProgress } from "../devModel";
+import { agoLabel, dayTitle, dayWeight, deployState, heatCells, heatLevel, matchesSearch, parsePeriod, projectProgress } from "../devModel";
 
 const dev = (p: Partial<Developer>): Developer =>
   ({
@@ -68,5 +68,13 @@ describe("devModel", () => {
     const p = { tasks_done: 3, tasks_open: 1 } as Developer["projects"][number];
     expect(projectProgress(p)).toBe(75);
     expect(projectProgress({ tasks_done: 0, tasks_open: 0 } as Developer["projects"][number])).toBe(0);
+  });
+
+  it("деплой: идёт или в очереди — не ошибка", () => {
+    expect(deployState("finished")).toBe("ok");
+    expect(deployState("failed")).toBe("failed");
+    expect(deployState("in_progress")).toBe("running");
+    expect(deployState("queued")).toBe("running");
+    expect(deployState("cancelled-by-user")).toBe("other");
   });
 });

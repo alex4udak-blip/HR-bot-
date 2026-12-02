@@ -67,6 +67,11 @@ export default function DevelopersPage() {
   }, [data]);
 
   const saturn = !!data?.saturn.connected;
+  // Пока грузится другой период, на экране ещё прежние данные: подписи берём
+  // из ответа, а не из адреса, и приглушаем список (раньше «за 7 дней» стояло
+  // над цифрами за 30, а карточки пересоздавались со старыми данными).
+  const shownDays = data?.period.days ?? period;
+  const loading = !!data && !error && data.period.days !== period;
 
   return (
     <DuoPage className="min-h-screen">
@@ -116,7 +121,7 @@ export default function DevelopersPage() {
                 ) : "—"}
                 label="активны сейчас" />
               <DuoTile index={1} tone="blue" icon={<CheckCircle2 size={22} />} value={data ? totals.tasks : "—"}
-                label={`задач закрыто за ${period} дней`} />
+                label={`задач закрыто за ${shownDays} ${pluralRu(shownDays, "день", "дня", "дней")}`} />
               <DuoTile index={2} tone="purple" icon={<MessageCircle size={22} />} value={data ? totals.messages : "—"}
                 label="сообщений в рабочих чатах" />
               {saturn || !data ? (
@@ -143,9 +148,10 @@ export default function DevelopersPage() {
               <div className="duo-card duo-card--pad duo-sub">По запросу «{q}» никого нет</div>
             )}
 
+            <div aria-busy={loading} style={{ opacity: loading ? 0.55 : 1, transition: "opacity .2s ease" }}>
             {active.length > 0 && (
               <div className="duo-grid-cards">
-                {active.map((d, i) => <DeveloperCard key={`${period}-${d.user_id}`} index={i} dev={d} saturnConnected={saturn} />)}
+                {active.map((d, i) => <DeveloperCard key={`${shownDays}-${d.user_id}`} index={i} dev={d} saturnConnected={saturn} />)}
               </div>
             )}
             {quiet.length > 0 && (
@@ -154,10 +160,11 @@ export default function DevelopersPage() {
                   Без активности больше {data?.active_window_days ?? 14} дней · {quiet.length}
                 </div>
                 <div className="duo-grid-cards">
-                  {quiet.map((d, i) => <DeveloperCard key={`${period}-${d.user_id}`} index={active.length + i} dev={d} saturnConnected={saturn} />)}
+                  {quiet.map((d, i) => <DeveloperCard key={`${shownDays}-${d.user_id}`} index={active.length + i} dev={d} saturnConnected={saturn} />)}
                 </div>
               </>
             )}
+            </div>
 
             {data && data.developers.length > 0 && (
               <p className="duo-sub" style={{ display: "flex", gap: 8, alignItems: "flex-start", marginTop: 28, fontSize: 13, lineHeight: 1.5 }}>

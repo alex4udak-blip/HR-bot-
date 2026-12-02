@@ -704,6 +704,8 @@ export interface DeveloperDeploys {
   last_at: string | null;
   last_status: string | null;
   last_message: string | null;
+  /** Saturn не ответил по проекту — данных нет (не «0 деплоев»). */
+  unavailable?: boolean;
 }
 
 export interface DeveloperProject {

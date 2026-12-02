@@ -155,3 +155,61 @@ async def test_deploys_shown_per_project(client, db_session, organization, admin
     d = r.json()["developers"][0]["projects"][0]["deploys"]
     assert (d["count"], d["failed"], d["last_status"], d["last_message"]) == (2, 1, "failed", "fix")
     assert r.json()["saturn"]["connected"] is True
+
+
+# ── найдено при проверке 02.12.2026 ─────────────────────────────────────────
+
+def test_saturn_time_with_offset_goes_to_utc():
+    from api.services.saturn_deploys import _parse_dt
+    assert _parse_dt("2026-12-02T12:00:00+03:00") == datetime(2026, 12, 2, 9, 0)
+    assert _parse_dt("2026-12-02T12:00:00Z") == datetime(2026, 12, 2, 12, 0)
+    assert _parse_dt("мусор") is None
+
+
+@pytest.mark.asyncio
+async def test_task_due_today_is_not_overdue(client, db_session, organization, admin_user, org_owner):
+    """Срок «сегодня» хранится полуночью — задача ещё не просрочена."""
+    anna, boris, max_, proj = await _world(db_session, organization, admin_user)
+    today_midnight = datetime.combine((datetime.utcnow() + timedelta(hours=3)).date(), datetime.min.time())
+    db_session.add(ProjectTask(project_id=proj.id, title="Сегодня", status=TaskStatus.todo,
+                               assignee_id=boris.id, due_date=today_midnight))
+    await db_session.commit()
+    r = await client.get("/api/projects/developers", headers=_h(admin_user))
+    b = [d for d in r.json()["developers"] if d["name"] == "Борис"][0]
+    assert b["totals"]["tasks_open"] == 2
+    assert b["totals"]["tasks_overdue"] == 0
+
+
+@pytest.mark.asyncio
+async def test_deactivated_developer_hidden(client, db_session, organization, admin_user, org_owner):
+    anna, boris, max_, proj = await _world(db_session, organization, admin_user)
+    boris.is_active = False
+    await db_session.commit()
+    r = await client.get("/api/projects/developers", headers=_h(admin_user))
+    assert [d["name"] for d in r.json()["developers"]] == ["Анна"]
+
+
+@pytest.mark.asyncio
+async def test_running_deploy_is_not_failed_and_silent_saturn_is_not_zero(
+        client, db_session, organization, admin_user, org_owner, monkeypatch):
+    anna, boris, max_, proj = await _world(db_session, organization, admin_user)
+    other = Project(org_id=organization.id, name="Mars", prefix="MRS")
+    db_session.add(other)
+    await db_session.flush()
+    db_session.add(ProjectMember(project_id=other.id, user_id=anna.id, role=ProjectRole.developer))
+    await db_session.commit()
+    now = datetime.utcnow()
+
+    async def fake(db, project_ids):
+        return {
+            proj.id: [
+                {"at": now, "status": "in_progress", "commit": "a", "message": "идёт", "app": "backend"},
+                {"at": now - timedelta(hours=1), "status": "queued", "commit": "b", "message": "ждёт", "app": "backend"},
+            ],
+            other.id: None,   # Saturn по проекту не ответил
+        }
+    monkeypatch.setattr(dev_route, "deploys_by_project", fake)
+    r = await client.get("/api/projects/developers", headers=_h(admin_user))
+    projects = {p["name"]: p["deploys"] for p in r.json()["developers"][0]["projects"]}
+    assert (projects["Saturn"]["count"], projects["Saturn"]["failed"]) == (2, 0)
+    assert projects["Mars"]["unavailable"] is True
