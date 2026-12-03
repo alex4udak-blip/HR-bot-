@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Developer } from "@/services/api/projects";
-import { agoLabel, dayTitle, dayWeight, deployState, heatCells, heatLevel, matchesSearch, parsePeriod, projectProgress } from "../devModel";
+import { agoLabel, dayTitle, dayWeight, deployState, disciplineIssues, disciplineItems, identityLabel, heatCells, heatLevel, matchesSearch, parsePeriod, projectProgress } from "../devModel";
 
 const dev = (p: Partial<Developer>): Developer =>
   ({
@@ -76,5 +76,51 @@ describe("devModel", () => {
     expect(deployState("in_progress")).toBe("running");
     expect(deployState("queued")).toBe("running");
     expect(deployState("cancelled-by-user")).toBe("other");
+  });
+
+  it("код в дне — факт, а не количество: 60 коммитов не ярче одного", () => {
+    const day = { tasks_done: 0, reports: 0, messages: 0 };
+    expect(dayWeight({ ...day, commits: 1 })).toBe(dayWeight({ ...day, commits: 60 }));
+    expect(dayTitle({ date: "2026-11-30", ...day, commits: 3 })).toMatch(/код$/);
+  });
+
+  const discipline = {
+    code_known: true,
+    rhythm: { workdays: 20, active: 14, longest_gap: 4, status: "warn" as const },
+    reports: { work_without_report: ["2026-11-03", "2026-11-04"], report_without_work: [], reports: 12, code_known: true, status: "warn" as const },
+    tasks_code: {
+      checked: 9, without_code: 2, status: "bad" as const,
+      examples: [{ id: 1, title: "Логин", project_id: 1, project_name: "Enceladus", key: "ENC-12", completed_at: "2026-11-10T10:00:00" }],
+    },
+    hours: { commits: 40, night: 8, weekend: 2, status: "warn" as const },
+    deploy: { projects: [{ project_id: 1, name: "Enceladus", commits: 3, waiting_days: 6 }], worst_days: 6, status: "warn" as const },
+  };
+
+  it("дисциплина: признаки словами и число замечаний", () => {
+    const items = disciplineItems(discipline, true);
+    const by = Object.fromEntries(items.map((i) => [i.key, i]));
+    expect(by.rhythm.value).toBe("работал 14 из 20 дней");
+    expect(by.rhythm.hint).toBe("Самая длинная пауза — 4 рабочих дня подряд");
+    expect(by.reports.value).toBe("работал без отчёта — 2 дня");
+    expect(by.tasks_code.value).toBe("2 из 9 закрыты без кода");
+    expect(by.tasks_code.hint).toContain("ENC-12 Логин");
+    expect(by.hours.value).toBe("ночью 20%, в выходные 5%");
+    expect(by.deploy.value).toBe("код ждёт выкатки 6 дней · Enceladus");
+    expect(disciplineIssues(items)).toBe(5);
+  });
+
+  it("дисциплина без GitHub — «не подключён», а не зелёный ноль", () => {
+    const none = { status: "none" as const };
+    const items = disciplineItems({
+      ...discipline,
+      code_known: false,
+      tasks_code: { ...discipline.tasks_code, ...none, checked: 0, without_code: 0, examples: [] },
+      hours: { commits: 0, night: 0, weekend: 0, ...none },
+      deploy: { projects: [], worst_days: 0, ...none },
+    }, false);
+    const by = Object.fromEntries(items.map((i) => [i.key, i]));
+    expect(by.tasks_code.value).toBe("GitHub не подключён");
+    expect(by.hours.value).toBe("GitHub не подключён");
+    expect(identityLabel("login:boris-gh")).toBe("boris-gh");
   });
 });

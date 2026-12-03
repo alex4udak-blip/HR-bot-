@@ -3,10 +3,16 @@ import { Link } from "react-router-dom";
 import {
   AlertTriangle, CheckCircle2, ChevronDown, CircleDot, Loader2, MessageCircle, MinusCircle, Rocket, ScrollText, XCircle,
 } from "lucide-react";
-import type { Developer, DeveloperProject } from "@/services/api/projects";
+import type { Developer, DeveloperProject, GithubAuthor } from "@/services/api/projects";
 import { DuoAvatar, DuoCount, DuoPill, DuoProgress, stagger } from "@/components/duo/Duo";
 import { pluralRu } from "@/utils/plural";
-import { agoLabel, dayTitle, deployState, heatCells, projectProgress, ROLE_LABEL } from "./devModel";
+import {
+  agoLabel, dayTitle, deployState, disciplineIssues, disciplineItems, heatCells, projectProgress, ROLE_LABEL,
+  type DisciplineItem,
+} from "./devModel";
+import { GithubLink } from "./GithubLink";
+
+export type GithubContext = { connected: boolean; canLink: boolean; unmatched: GithubAuthor[]; onChanged: () => void };
 
 function Stat({ icon, value, label, tone }: { icon: ReactNode; value: ReactNode; label: string; tone: string }) {
   return (
@@ -50,6 +56,39 @@ function DeployLine({ p }: { p: DeveloperProject }) {
   );
 }
 
+/** «Дисциплина»: строка на признак; пояснение видно сразу только у жёлтых и красных. */
+function DisciplineBlock({ items }: { items: DisciplineItem[] }) {
+  const issues = disciplineIssues(items);
+  return (
+    <div style={{ marginTop: 18 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 8 }}>
+        <span className="duo-label">Дисциплина</span>
+        <span style={{ fontSize: 12, color: issues ? "var(--duo-orange-text)" : "var(--duo-green-text)" }}>
+          {issues ? `${issues} ${pluralRu(issues, "замечание", "замечания", "замечаний")}` : "без замечаний"}
+        </span>
+      </div>
+      <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: 8 }}>
+        {items.map((it) => {
+          const loud = it.status === "warn" || it.status === "bad";
+          return (
+            <li key={it.key} title={loud ? undefined : it.hint}
+              style={{ display: "grid", gridTemplateColumns: "10px minmax(0, 1fr)", gap: 10, alignItems: "baseline" }}>
+              <span className="duo-dot" data-s={it.status} aria-label={STATUS_WORD[it.status]} />
+              <div style={{ fontSize: 13, lineHeight: 1.4, minWidth: 0 }}>
+                <span style={{ fontWeight: 500, color: "var(--duo-text-strong)" }}>{it.title}</span>
+                <span style={{ color: it.status === "none" ? "var(--duo-faint)" : "var(--duo-muted)" }}> · {it.value}</span>
+                {loud && it.hint && <div style={{ fontSize: 12, color: "var(--duo-faint)", marginTop: 2 }}>{it.hint}</div>}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+const STATUS_WORD = { good: "в порядке", warn: "обратить внимание", bad: "проблема", none: "нет данных" } as const;
+
 function isWeekend(iso: string): boolean {
   const d = new Date(`${iso}T00:00:00`).getDay();
   return d === 0 || d === 6;
@@ -59,8 +98,11 @@ function shortDate(iso?: string): string {
   return iso ? new Date(`${iso}T00:00:00`).toLocaleDateString("ru-RU", { day: "numeric", month: "short" }) : "";
 }
 
-export function DeveloperCard({ dev, saturnConnected, index }: { dev: Developer; saturnConnected: boolean; index: number }) {
+export function DeveloperCard({ dev, saturnConnected, index, github }: {
+  dev: Developer; saturnConnected: boolean; index: number; github: GithubContext;
+}) {
   const [showChats, setShowChats] = useState(false);
+  const discipline = dev.discipline ? disciplineItems(dev.discipline, github.connected) : null;
   const cells = heatCells(dev.daily);
   const t = dev.totals;
   return (
@@ -84,6 +126,11 @@ export function DeveloperCard({ dev, saturnConnected, index }: { dev: Developer;
                 <AlertTriangle size={12} /> Telegram не привязан
               </DuoPill>
             )}
+            {github.connected && (
+              <GithubLink userId={dev.user_id} name={dev.name} identities={dev.github?.identities || []}
+                codeKnown={!!dev.discipline?.code_known} canLink={github.canLink} unmatched={github.unmatched}
+                onChanged={github.onChanged} />
+            )}
           </div>
         </div>
       </div>
@@ -100,6 +147,8 @@ export function DeveloperCard({ dev, saturnConnected, index }: { dev: Developer;
           value={<><DuoCount value={t.reports} /><span style={{ color: "var(--duo-faint)", fontWeight: 500 }}> / {t.reports_expected}</span></>}
           label="вечерних отчётов" />
       </div>
+
+      {discipline && <DisciplineBlock items={discipline} />}
 
       {/* Тепловая карта */}
       <div style={{ marginTop: 18 }}>

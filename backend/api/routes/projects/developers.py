@@ -16,12 +16,15 @@ from fastapi import Depends, HTTPException, Query
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...models.database import Chat, EveningReport, Message
+from ...models.database import Chat, EveningReport, Message, SaturnApplication, SaturnProject
 from ...services import developer_activity as act
+from ...services import github_activity as gh
 from ...services.saturn_deploys import deploys_by_project, saturn_connected
+from pydantic import BaseModel
+
 from .common import (
-    DepartmentMember, DeptRole, Project, ProjectMember, ProjectRole, ProjectTask,
-    TaskStatus, User, get_current_user, get_db, get_user_org, has_full_access,
+    DepartmentMember, DeptRole, OrgMember, Organization, Project, ProjectMember, ProjectRole,
+    ProjectTask, TaskStatus, User, get_current_user, get_db, get_user_org, has_full_access, logger,
 )
 
 # День считаем по Москве: «вечерний отчёт», дайджест бота и рабочий день
@@ -87,6 +90,7 @@ async def get_developers(
         dev_ids &= visible
     if not dev_ids:
         return {"period": {"days": days, "from": start, "to": today}, "saturn": {"connected": saturn_connected()},
+                "github": {"connected": gh.github_connected(), "can_link": visible is None, "unmatched": []},
                 "active_window_days": act.ACTIVE_WINDOW_DAYS, "developers": []}
 
     # Выключенный аккаунт (ушёл из компании) — не разработчик, хоть роль в проекте и осталась.
@@ -100,7 +104,8 @@ async def get_developers(
 
     # --- Задачи: все, где разработчик исполнитель, в проектах организации.
     tasks = (await db.execute(
-        select(ProjectTask.assignee_id, ProjectTask.project_id, ProjectTask.status,
+        select(ProjectTask.id, ProjectTask.title, ProjectTask.task_number,
+               ProjectTask.assignee_id, ProjectTask.project_id, ProjectTask.status,
                ProjectTask.due_date, ProjectTask.completed_at, ProjectTask.updated_at)
         .join(Project, Project.id == ProjectTask.project_id)
         .where(Project.org_id == org.id, ProjectTask.assignee_id.in_(dev_ids))
@@ -113,6 +118,7 @@ async def get_developers(
 
     activity: dict[int, act.Activity] = defaultdict(act.Activity)
     on_time: dict[int, int] = defaultdict(int)
+    done_tasks: dict[int, list[dict]] = defaultdict(list)   # для «задача ↔ код»
     # per (user, project)
     pstat: dict[tuple[int, int], dict] = defaultdict(lambda: {
         "tasks_done": 0, "tasks_open": 0, "tasks_overdue": 0, "tasks_total": 0,
@@ -139,6 +145,10 @@ async def get_developers(
             bump_last(key, t.completed_at)
             activity[t.assignee_id].touch(t.completed_at)
             if t.completed_at >= start_dt:
+                done_tasks[t.assignee_id].append({
+                    "id": t.id, "title": t.title, "project_id": t.project_id,
+                    "number": t.task_number, "completed_at": t.completed_at,
+                })
                 s["tasks_done"] += 1
                 activity[t.assignee_id].day(_day(t.completed_at)).tasks_done += 1
                 if t.due_date and _day(t.completed_at) <= _day(t.due_date):
@@ -221,6 +231,17 @@ async def get_developers(
     # --- Деплои проектов (Saturn).
     deploys = await deploys_by_project(db, sorted(projects))
 
+    # --- GitHub: коммиты (только КОГДА и КТО) — для «Дисциплины».
+    full_access = visible is None
+    git = await _github_block(db, org, users, projects, start_dt, now, full_access)
+    commit_times: dict[int, list[datetime]] = git["commit_times"]          # uid → [utc]
+    commits_by_up: dict[tuple[int, int], list[datetime]] = git["by_user_project"]
+    for uid, times in commit_times.items():
+        for at in times:
+            activity[uid].touch(at)
+            if at >= start_dt:
+                activity[uid].day(_day(at)).commits += 1
+
     def deploy_info(pid: int):
         if deploys is None or pid not in deploys:
             return None
@@ -253,7 +274,7 @@ async def get_developers(
         while d <= today:
             t = a.days.get(d) or act.DayTotals()
             daily.append({"date": d, "tasks_done": t.tasks_done, "messages": t.messages,
-                          "reports": t.reports})
+                          "reports": t.reports, "commits": t.commits})
             d += timedelta(days=1)
         user_projects = []
         for pid in sorted({p for (x, p) in list(pstat) + list(role_of) if x == uid}):
@@ -280,6 +301,10 @@ async def get_developers(
             "active_days": len({d0 for d0 in active_days if d0 >= start}),
         }
         top_chats = sorted(chat_msgs[uid].items(), key=lambda kv: -kv[1])[:5]
+        discipline = _discipline(
+            uid, a, start, start_dt, today, now, report_days[uid], done_tasks[uid], projects,
+            git, commits_by_up, deploys,
+        )
         result.append({
             "user_id": uid,
             "name": u.name,
@@ -292,10 +317,229 @@ async def get_developers(
             "daily": daily,
             "projects": user_projects,
             "chats": [{"chat_id": cid, "name": chat_names.get(cid), "messages": n} for cid, n in top_chats],
+            "github": {"identities": git["identities"].get(uid, [])},
+            "discipline": discipline,
         })
     return {
         "period": {"days": days, "from": start, "to": today},
         "saturn": {"connected": deploys is not None},
+        "github": {
+            "connected": git["connected"],
+            "can_link": full_access,
+            "unmatched": git["unmatched"] if full_access else [],
+        },
         "active_window_days": act.ACTIVE_WINDOW_DAYS,
         "developers": result,
     }
+
+
+# ── GitHub и «Дисциплина» (03.12.2026) ─────────────────────────────────────
+
+GITHUB_SETTINGS_KEY = "github_identities"   # organizations.settings: {user_id: ["login:x", "email:y"]}
+
+
+def _saved_identities(org) -> dict[int, list[str]]:
+    raw = (org.settings or {}).get(GITHUB_SETTINGS_KEY) if isinstance(org.settings, dict) else None
+    out: dict[int, list[str]] = {}
+    for k, v in (raw or {}).items():
+        try:
+            out[int(k)] = [str(x).lower() for x in (v or []) if x]
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+async def _project_repos(db: AsyncSession, project_ids: list[int], projects: dict) -> tuple[dict, dict]:
+    """repo → project_id и repo → ветка, которую выкатывает Saturn.
+
+    Репозиторий проекта берётся из приложений Saturn, связанных с проектом, и из
+    ``Project.extra_data["github_repos"]`` (если вписан руками).
+    """
+    repo_project: dict[str, int] = {}
+    deploy_branch: dict[str, Optional[str]] = {}
+    if project_ids:
+        rows = (await db.execute(
+            select(SaturnProject.enceladus_project_id, SaturnApplication.git_repository, SaturnApplication.git_branch)
+            .join(SaturnApplication, SaturnApplication.saturn_project_id == SaturnProject.id)
+            .where(SaturnProject.enceladus_project_id.in_(project_ids))
+        )).all()
+        for pid, repo, branch in rows:
+            key = gh.repo_key(repo)
+            if key:
+                repo_project.setdefault(key, pid)
+                deploy_branch.setdefault(key, branch)
+    for pid, p in projects.items():
+        for repo in ((p.extra_data or {}).get("github_repos") or []):
+            key = gh.repo_key(repo)
+            if key:
+                repo_project.setdefault(key, pid)
+    return repo_project, deploy_branch
+
+
+async def _github_block(db, org, users: dict, projects: dict, start_dt: datetime, now: datetime,
+                        full_access: bool) -> dict:
+    """Коммиты разработчиков: кто (по привязке или почте аккаунта), когда, в каком проекте."""
+    saved = _saved_identities(org)
+    key_to_uid: dict[str, int] = {}
+    identities: dict[int, list[str]] = {}
+    for uid, keys in saved.items():
+        if uid in users:
+            identities[uid] = list(keys)
+            for k in keys:
+                key_to_uid.setdefault(k, uid)
+    # Почта аккаунта — привязка «сама» (её показываем отдельно от ручной).
+    for uid, u in users.items():
+        for email in [u.email, *(u.additional_emails or [])]:
+            if email:
+                key_to_uid.setdefault(f"email:{email.lower()}", uid)
+
+    empty = {"connected": gh.github_connected(), "identities": identities, "unmatched": [],
+             "commit_times": {}, "by_user_project": {}, "repo_project": {}, "deploy_branch": {},
+             "default_branch": {}, "known_users": set()}
+    data = await gh.fetch_activity(start_dt - act.TASK_CODE_LOOKBACK) if gh.github_connected() else None
+    if data is None:
+        empty["connected"] = False
+        return empty
+
+    repo_project, deploy_branch = await _project_repos(db, sorted(projects), projects)
+    commit_times: dict[int, list[datetime]] = defaultdict(list)
+    by_user_project: dict[tuple[int, int], list[datetime]] = defaultdict(list)
+    unmatched: dict[str, dict] = {}
+    known_users: set[int] = set()
+    for c in data["commits"]:
+        keys = gh.identity_keys(c["login"], c["email"])
+        uid = next((key_to_uid[k] for k in keys if k in key_to_uid), None)
+        if uid is None:
+            if c["at"] >= start_dt and keys:
+                k = keys[0]
+                row = unmatched.setdefault(k, {"key": k, "name": c["name"], "commits": 0,
+                                               "last_at": None, "repos": set()})
+                row["commits"] += 1
+                row["repos"].add(c["repo"])
+                if row["last_at"] is None or c["at"] > row["last_at"]:
+                    row["last_at"] = c["at"]
+            continue
+        known_users.add(uid)
+        commit_times[uid].append(c["at"])
+        pid = repo_project.get(c["repo"])
+        if pid is not None:
+            by_user_project[(uid, pid)].append(c["at"])
+    # Человек, у которого есть привязка, — «код виден», даже если коммитов не было.
+    known_users |= {uid for uid in identities if identities[uid]}
+    unmatched_rows = sorted(
+        ({**r, "repos": sorted(r["repos"])[:3]} for r in unmatched.values()),
+        key=lambda r: -r["commits"],
+    )[:20]
+    return {
+        "connected": True, "identities": identities, "unmatched": unmatched_rows,
+        "commit_times": commit_times, "by_user_project": by_user_project,
+        "repo_project": repo_project, "deploy_branch": deploy_branch,
+        "default_branch": {r: v.get("default_branch") for r, v in data["repos"].items()},
+        "known_users": known_users,
+    }
+
+
+def _discipline(uid, a: act.Activity, start: date, start_dt: datetime, today: date, now: datetime,
+                report_days: set[date], tasks: list[dict], projects: dict, git: dict,
+                commits_by_up: dict, deploys: Optional[dict]) -> dict:
+    active = {d for d, t in a.days.items() if t.active}
+    worked = {d for d, t in a.days.items() if t.worked}
+    code_known = uid in git["known_users"]
+
+    # Задача ↔ код: проекты, у которых известен репозиторий.
+    linked = set(git["repo_project"].values()) if git["connected"] and code_known else set()
+    user_commits = {pid: times for (u, pid), times in commits_by_up.items() if u == uid}
+    tasks_rows = [{
+        **t,
+        "project_name": projects[t["project_id"]].name if t["project_id"] in projects else "",
+        "key": (f"{projects[t['project_id']].prefix}-{t['number']}"
+                if t["project_id"] in projects and projects[t["project_id"]].prefix and t["number"] else None),
+    } for t in tasks]
+
+    # Выкатка: репозиторий, который Saturn выкатывает с ОСНОВНОЙ ветки (иначе коммиты
+    # основной ветки к деплою не относятся), и известен последний успешный деплой.
+    pending: dict[int, list[datetime]] = {}
+    if git["connected"] and code_known and deploys:
+        watched_projects = set()
+        for repo, pid in git["repo_project"].items():
+            branch = git["deploy_branch"].get(repo)
+            default = git["default_branch"].get(repo)
+            if branch and default and branch != default:
+                continue
+            watched_projects.add(pid)
+        for pid in watched_projects:
+            items = deploys.get(pid)
+            if not items:
+                continue
+            last_ok = next((d["at"] for d in items if d["status"] in ("finished", "success") and d["at"]), None)
+            if last_ok is None:
+                continue
+            pending[pid] = [t for t in user_commits.get(pid, []) if t > last_ok]
+    names = {pid: p.name for pid, p in projects.items()}
+
+    msk = [t + DAY_SHIFT for t in git["commit_times"].get(uid, []) if t >= start_dt]
+    return {
+        "rhythm": act.rhythm(active, start, today),
+        "reports": act.reports_vs_work(report_days, worked, start, today, code_known),
+        "tasks_code": act.tasks_vs_code(tasks_rows, user_commits, linked),
+        "hours": act.work_hours(msk) if code_known else {"commits": 0, "night": 0, "weekend": 0, "status": "none"},
+        "deploy": act.deploy_lag(pending, names, now),
+        "code_known": code_known,
+    }
+
+
+class GithubIdentitiesIn(BaseModel):
+    identities: list[str]
+
+
+async def set_developer_github(
+    user_id: int,
+    body: GithubIdentitiesIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Привязать к человеку авторов коммитов («login:ник» / «email:адрес»).
+
+    Только владелец/админ/суперадмин: привязка решает, чей код чей. Один автор —
+    один человек: привязка к новому снимает её с прежнего.
+    """
+    org = await get_user_org(current_user, db)
+    if not org:
+        raise HTTPException(status_code=400, detail="User not in an organization")
+    if not await has_full_access(current_user, org, db):
+        raise HTTPException(status_code=403, detail="Привязывать GitHub могут владелец и админы")
+    member = (await db.execute(
+        select(OrgMember.user_id).where(OrgMember.org_id == org.id, OrgMember.user_id == user_id)
+    )).scalar_one_or_none()
+    if member is None:
+        raise HTTPException(status_code=404, detail="Человек не найден")
+    keys: list[str] = []
+    for raw in body.identities:
+        v = (raw or "").strip().lower()
+        if not v:
+            continue
+        if not v.startswith(("login:", "email:")):
+            # «@ник» — это ник, а не почта: «@» спереди срезаем до проверки на «@».
+            v = v.lstrip("@")
+            v = f"email:{v}" if "@" in v else f"login:{v}"
+        if len(v) > 200:
+            raise HTTPException(status_code=400, detail="Слишком длинный ник или адрес")
+        if v not in keys:
+            keys.append(v)
+    org = (await db.execute(select(Organization).where(Organization.id == org.id).with_for_update())).scalar_one()
+    saved = _saved_identities(org)
+    for uid in list(saved):
+        if uid != user_id:
+            saved[uid] = [k for k in saved[uid] if k not in keys]
+            if not saved[uid]:
+                del saved[uid]
+    if keys:
+        saved[user_id] = keys
+    else:
+        saved.pop(user_id, None)
+    settings = dict(org.settings) if isinstance(org.settings, dict) else {}
+    settings[GITHUB_SETTINGS_KEY] = {str(k): v for k, v in saved.items()}
+    org.settings = settings
+    await db.commit()
+    logger.info("GITHUB_LINK user=%s keys=%s by=%s", user_id, keys, current_user.id)
+    return {"user_id": user_id, "identities": keys}

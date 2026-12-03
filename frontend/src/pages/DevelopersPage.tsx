@@ -6,13 +6,13 @@
  * Разработчик = роль «Разработчик» в проекте. Видят руководители (сервер: 403
  * остальным). Период — в адресе (?days=).
  */
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { CheckCircle2, Info, MessageCircle, Rocket, Search, Users } from "lucide-react";
+import { CheckCircle2, Github, Info, MessageCircle, Rocket, Search, Users } from "lucide-react";
 import { getDevelopers, type DevelopersResponse } from "@/services/api/projects";
 import { useLiveSearchParams } from "@/hooks/useLiveSearchParams";
 import { DuoCount, DuoPage, DuoSeg, DuoTile } from "@/components/duo/Duo";
-import { DeveloperCard } from "@/components/developers/DeveloperCard";
+import { DeveloperCard, type GithubContext } from "@/components/developers/DeveloperCard";
 import { matchesSearch, parsePeriod, PERIODS, type Period } from "@/components/developers/devModel";
 import { pluralRu } from "@/utils/plural";
 
@@ -32,6 +32,7 @@ export default function DevelopersPage() {
   const [data, setData] = useState<DevelopersResponse | null>(null);
   const [error, setError] = useState<{ forbidden: boolean } | null>(null);
   const [q, setQ] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let alive = true;
@@ -39,7 +40,10 @@ export default function DevelopersPage() {
       .then((d) => { if (alive) { setData(d); setError(null); } })
       .catch((e) => { if (alive) setError({ forbidden: e?.response?.status === 403 }); });
     return () => { alive = false; };
-  }, [period]);
+  }, [period, reloadKey]);
+
+  // После привязки GitHub — перечитать: «Дисциплина» считается на сервере.
+  const reload = useCallback(() => setReloadKey((k) => k + 1), []);
 
   const setPeriod = (p: Period) =>
     setParams((prev) => {
@@ -67,6 +71,12 @@ export default function DevelopersPage() {
   }, [data]);
 
   const saturn = !!data?.saturn.connected;
+  const github: GithubContext = useMemo(() => ({
+    connected: !!data?.github?.connected,
+    canLink: !!data?.github?.can_link,
+    unmatched: data?.github?.unmatched || [],
+    onChanged: reload,
+  }), [data, reload]);
   // Пока грузится другой период, на экране ещё прежние данные: подписи берём
   // из ответа, а не из адреса, и приглушаем список (раньше «за 7 дней» стояло
   // над цифрами за 30, а карточки пересоздавались со старыми данными).
@@ -133,6 +143,20 @@ export default function DevelopersPage() {
               )}
             </div>
 
+            {data && data.developers.length > 0 && !github.connected && (
+              <p className="duo-sub duo-pop" style={{ display: "flex", gap: 8, alignItems: "center", margin: "0 0 16px", fontSize: 13 }}>
+                <Github size={16} style={{ flex: "none" }} />
+                GitHub не подключён — «Задачи и код», «Режим» и «Выкатка» не считаются. Нужен токен
+                GITHUB_TOKEN у бэкенда в Saturn.
+              </p>
+            )}
+            {data && github.canLink && github.unmatched.length > 0 && (
+              <p className="duo-sub duo-pop" style={{ display: "flex", gap: 8, alignItems: "center", margin: "0 0 16px", fontSize: 13 }}>
+                <Github size={16} style={{ flex: "none", color: "var(--duo-orange-text)" }} />
+                Коммиты {github.unmatched.length} {pluralRu(github.unmatched.length, "автора", "авторов", "авторов")} не
+                привязаны ни к кому — нажмите «Привязать GitHub» в карточке разработчика.
+              </p>
+            )}
             {!data && <Skeleton />}
             {data && data.developers.length === 0 && (
               <div className="duo-card duo-card--pad duo-pop" style={{ textAlign: "center", padding: "40px 24px" }}>
@@ -151,7 +175,7 @@ export default function DevelopersPage() {
             <div aria-busy={loading} style={{ opacity: loading ? 0.55 : 1, transition: "opacity .2s ease" }}>
             {active.length > 0 && (
               <div className="duo-grid-cards">
-                {active.map((d, i) => <DeveloperCard key={`${shownDays}-${d.user_id}`} index={i} dev={d} saturnConnected={saturn} />)}
+                {active.map((d, i) => <DeveloperCard key={`${shownDays}-${d.user_id}`} index={i} dev={d} saturnConnected={saturn} github={github} />)}
               </div>
             )}
             {quiet.length > 0 && (
@@ -160,7 +184,7 @@ export default function DevelopersPage() {
                   Без активности больше {data?.active_window_days ?? 14} дней · {quiet.length}
                 </div>
                 <div className="duo-grid-cards">
-                  {quiet.map((d, i) => <DeveloperCard key={`${shownDays}-${d.user_id}`} index={active.length + i} dev={d} saturnConnected={saturn} />)}
+                  {quiet.map((d, i) => <DeveloperCard key={`${shownDays}-${d.user_id}`} index={active.length + i} dev={d} saturnConnected={saturn} github={github} />)}
                 </div>
               </>
             )}
@@ -173,7 +197,8 @@ export default function DevelopersPage() {
                   Откуда данные: разработчик — участник проекта с ролью «Разработчик»; задачи — где он исполнитель;
                   сообщения — во всех рабочих чатах, где есть бот, по привязанному Telegram или нику («в чатах
                   проектов» — чаты, привязанные к проекту командой /chatproject); вечерние отчёты — по тегу; деплои —
-                  из Saturn, по проекту целиком (кто нажал, Saturn не знает). Активен — было дело за последние{" "}
+                  из Saturn, по проекту целиком (кто нажал, Saturn не знает); код — коммиты основной ветки GitHub, только
+                  когда и чьи (число коммитов не показатель). Активен — было дело за последние{" "}
                   {data.active_window_days} дней. День считается по Москве.
                 </span>
               </p>

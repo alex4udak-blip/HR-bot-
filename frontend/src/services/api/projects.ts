@@ -730,6 +730,46 @@ export interface DeveloperDay {
   tasks_done: number;
   messages: number;
   reports: number;
+  /** Коммитов в этот день (GitHub); только для цвета клетки и подсказки. */
+  commits?: number;
+}
+
+/** good / warn / bad — цвет признака; none — данных нет (не «зелёный ноль»). */
+export type DisciplineStatus = 'good' | 'warn' | 'bad' | 'none';
+
+export interface DeveloperDiscipline {
+  /** Код человека нам виден: есть привязка GitHub или совпала почта. */
+  code_known: boolean;
+  rhythm: { workdays: number; active: number; longest_gap: number; status: DisciplineStatus };
+  reports: {
+    work_without_report: string[];
+    /** null — код не виден, «отчёт без дела» не посчитать честно. */
+    report_without_work: string[] | null;
+    reports: number;
+    code_known: boolean;
+    status: DisciplineStatus;
+  };
+  tasks_code: {
+    checked: number;
+    without_code: number;
+    examples: { id: number; title: string; project_id: number; project_name: string; key: string | null; completed_at: string }[];
+    status: DisciplineStatus;
+  };
+  hours: { commits: number; night: number; weekend: number; status: DisciplineStatus };
+  deploy: {
+    projects: { project_id: number; name: string; commits: number; waiting_days: number }[];
+    worst_days: number;
+    status: DisciplineStatus;
+  };
+}
+
+export interface GithubAuthor {
+  /** «login:ник» или «email:адрес» */
+  key: string;
+  name: string | null;
+  commits: number;
+  last_at: string | null;
+  repos: string[];
 }
 
 export interface Developer {
@@ -754,11 +794,21 @@ export interface Developer {
   daily: DeveloperDay[];
   projects: DeveloperProject[];
   chats: { chat_id: number; name: string | null; messages: number }[];
+  /** Привязанные руками авторы коммитов (почта аккаунта узнаётся сама и сюда не входит). */
+  github?: { identities: string[] };
+  discipline?: DeveloperDiscipline;
 }
 
 export interface DevelopersResponse {
   period: { days: number; from: string; to: string };
   saturn: { connected: boolean };
+  github?: {
+    connected: boolean;
+    /** Может ли смотрящий привязывать авторов (владелец/админ). */
+    can_link: boolean;
+    /** Авторы коммитов за период, которых не узнали. */
+    unmatched: GithubAuthor[];
+  };
   /** Сколько дней тишины — ещё «активен». */
   active_window_days: number;
   developers: Developer[];
@@ -766,5 +816,10 @@ export interface DevelopersResponse {
 
 export const getDevelopers = async (days: number): Promise<DevelopersResponse> => {
   const { data } = await deduplicatedGet<DevelopersResponse>(`/projects/developers?days=${days}`);
+  return data;
+};
+
+export const setDeveloperGithub = async (userId: number, identities: string[]): Promise<{ identities: string[] }> => {
+  const { data } = await api.put<{ user_id: number; identities: string[] }>(`/projects/developers/${userId}/github`, { identities });
   return data;
 };

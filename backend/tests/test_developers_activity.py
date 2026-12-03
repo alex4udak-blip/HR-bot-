@@ -213,3 +213,136 @@ async def test_running_deploy_is_not_failed_and_silent_saturn_is_not_zero(
     projects = {p["name"]: p["deploys"] for p in r.json()["developers"][0]["projects"]}
     assert (projects["Saturn"]["count"], projects["Saturn"]["failed"]) == (2, 0)
     assert projects["Mars"]["unavailable"] is True
+
+
+# ── «Дисциплина» и GitHub (03.12.2026) ──────────────────────────────────────
+
+def test_rhythm_counts_workdays_and_longest_gap():
+    start, today = date(2026, 11, 2), date(2026, 11, 13)   # пн … пт через неделю
+    active = {date(2026, 11, 2), date(2026, 11, 3), date(2026, 11, 10), date(2026, 11, 11)}
+    r = act.rhythm(active, start, today)
+    # 13.11 (сегодня) без дела не считается: день не кончился
+    assert (r["workdays"], r["active"]) == (9, 4)
+    assert r["longest_gap"] == 4          # 4,5,6,9 ноября (выходные не в счёт)
+    assert r["status"] == "bad"
+
+
+def test_reports_vs_work_needs_visible_code_for_empty_reports():
+    start, today = date(2026, 11, 2), date(2026, 11, 6)
+    reports = {date(2026, 11, 2), date(2026, 11, 3)}
+    work = {date(2026, 11, 2), date(2026, 11, 4), date(2026, 11, 6)}
+    r = act.reports_vs_work(reports, work, start, today, code_known=True)
+    assert r["work_without_report"] == ["2026-11-04"]        # 6.11 — сегодня, отчёт ещё впереди
+    assert r["report_without_work"] == ["2026-11-03"]
+    hidden = act.reports_vs_work(reports, work, start, today, code_known=False)
+    assert hidden["report_without_work"] is None
+
+
+def test_tasks_vs_code_looks_a_week_back_in_project_repos():
+    done = datetime(2026, 11, 10, 12)
+    tasks = [
+        {"id": 1, "title": "С кодом", "project_id": 7, "completed_at": done},
+        {"id": 2, "title": "Без кода", "project_id": 7, "completed_at": done},
+        {"id": 3, "title": "Проект без репо", "project_id": 8, "completed_at": done},
+    ]
+    commits = {7: [done - timedelta(days=3)]}
+    r = act.tasks_vs_code(tasks[:1] + tasks[2:], commits, {7})
+    assert (r["checked"], r["without_code"]) == (1, 0)
+    r = act.tasks_vs_code(tasks[1:], {7: [done - timedelta(days=10)]}, {7})
+    assert (r["checked"], r["without_code"], r["status"]) == (1, 1, "bad")
+    assert act.tasks_vs_code(tasks, {}, set())["status"] == "none"
+
+
+def test_work_hours_and_deploy_lag():
+    base = datetime(2026, 11, 4, 14)                     # среда
+    times = [base] * 6 + [datetime(2026, 11, 4, 2), datetime(2026, 11, 7, 13)]
+    h = act.work_hours(times)
+    assert (h["night"], h["weekend"], h["status"]) == (1, 1, "warn")
+    assert act.work_hours(times[:3])["status"] == "none"
+    now = datetime(2026, 11, 20)
+    d = act.deploy_lag({1: [datetime(2026, 11, 10)], 2: []}, {1: "Saturn"}, now)
+    assert (d["worst_days"], d["status"], d["projects"][0]["name"]) == (10, "bad", "Saturn")
+    assert act.deploy_lag({}, {}, now)["status"] == "none"
+
+
+def test_repo_key_normalizes_saturn_and_github_forms():
+    from api.services.github_activity import repo_key
+    assert repo_key("https://github.com/TruerDev/GAM-Pro") == "truerdev/gam-pro"
+    assert repo_key("https://github.com/alex4udak-blip/HR-bot-.git") == "alex4udak-blip/hr-bot-"
+    assert repo_key("kpizzy812/mst_push_analytics") == "kpizzy812/mst_push_analytics"
+    assert repo_key("git@github.com:Owner/Repo.git") == "owner/repo"
+    assert repo_key("") is None and repo_key("просто текст") is None
+
+
+async def _github_world(db, organization, admin_user, monkeypatch):
+    """Анна закрыла задачу без кода, Борис коммитит под ником, чей-то коммит без хозяина."""
+    from api.models.database import SaturnApplication, SaturnProject
+    from api.services import github_activity as gh_mod
+    anna, boris, max_, proj = await _world(db, organization, admin_user)
+    sp = SaturnProject(saturn_uuid="sp-1", name="Saturn", enceladus_project_id=proj.id)
+    db.add(sp)
+    await db.flush()
+    db.add(SaturnApplication(saturn_uuid="app-1", saturn_project_id=sp.id, name="backend",
+                             git_repository="https://github.com/Team/Saturn.git", git_branch="main"))
+    await db.commit()
+    now = datetime.utcnow()
+    commits = [
+        {"repo": "team/saturn", "login": "boris-gh", "email": "b@x.io", "name": "Boris", "at": now - timedelta(days=1), "sha": "1"},
+        {"repo": "team/saturn", "login": None, "email": "anna@t.io", "name": "Anna", "at": now - timedelta(days=20), "sha": "2"},
+        {"repo": "team/saturn", "login": "ghost", "email": "g@x.io", "name": "Ghost", "at": now - timedelta(hours=5), "sha": "3"},
+    ]
+
+    async def fake_fetch(since):
+        return {"repos": {"team/saturn": {"default_branch": "main"}}, "commits": commits}
+    monkeypatch.setenv("GITHUB_TOKEN", "test")
+    monkeypatch.setattr(gh_mod, "fetch_activity", fake_fetch)
+    return anna, boris, proj
+
+
+@pytest.mark.asyncio
+async def test_discipline_from_github(client, db_session, organization, admin_user, org_owner, monkeypatch):
+    anna, boris, proj = await _github_world(db_session, organization, admin_user, monkeypatch)
+    # Ник Бориса привязывает руководитель; Анна узнаётся сама — по почте аккаунта.
+    r = await client.put(f"/api/projects/developers/{boris.id}/github",
+                         json={"identities": ["@Boris-GH"]}, headers=_h(admin_user))
+    assert r.status_code == 200, r.text
+    assert r.json()["identities"] == ["login:boris-gh"]
+
+    r = await client.get("/api/projects/developers?days=30", headers=_h(admin_user))
+    data = r.json()
+    assert data["github"]["connected"] is True
+    assert [u["key"] for u in data["github"]["unmatched"]] == ["login:ghost"]
+    devs = {d["name"]: d for d in data["developers"]}
+    a = devs["Анна"]["discipline"]
+    assert a["code_known"] is True
+    # Задача «Готово вовремя» закрыта час назад, коммит Анны — 20 дней назад: кода к ней нет
+    assert (a["tasks_code"]["checked"], a["tasks_code"]["without_code"]) == (1, 1)
+    ex = a["tasks_code"]["examples"][0]
+    assert (ex["title"], ex["project_name"]) == ("Готово вовремя", "Saturn")
+    b = devs["Борис"]
+    assert b["github"]["identities"] == ["login:boris-gh"]
+    assert sum(day["commits"] for day in b["daily"]) == 1
+    assert b["discipline"]["code_known"] is True
+
+
+@pytest.mark.asyncio
+async def test_github_link_is_for_owners_and_moves_between_people(client, db_session, organization, admin_user, org_owner, monkeypatch):
+    anna, boris, proj = await _github_world(db_session, organization, admin_user, monkeypatch)
+    r = await client.put(f"/api/projects/developers/{anna.id}/github", json={"identities": ["ghost"]}, headers=_h(anna))
+    assert r.status_code == 403
+    await client.put(f"/api/projects/developers/{anna.id}/github", json={"identities": ["ghost"]}, headers=_h(admin_user))
+    await client.put(f"/api/projects/developers/{boris.id}/github", json={"identities": ["ghost"]}, headers=_h(admin_user))
+    data = (await client.get("/api/projects/developers", headers=_h(admin_user))).json()
+    ids = {d["name"]: d["github"]["identities"] for d in data["developers"]}
+    assert ids == {"Анна": [], "Борис": ["login:ghost"]}   # один автор — один человек
+
+
+@pytest.mark.asyncio
+async def test_github_off_means_no_code_verdicts(client, db_session, organization, admin_user, org_owner, monkeypatch):
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    await _world(db_session, organization, admin_user)
+    data = (await client.get("/api/projects/developers", headers=_h(admin_user))).json()
+    assert data["github"]["connected"] is False
+    d = data["developers"][0]["discipline"]
+    assert d["tasks_code"]["status"] == "none" and d["hours"]["status"] == "none"
+    assert d["rhythm"]["status"] in ("good", "warn", "bad")

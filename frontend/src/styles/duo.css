@@ -363,6 +363,17 @@ html[data-theme="dark"] .duo {
 .duo-heat-row i[data-l="3"] { background: var(--duo-heat-3); }
 .duo-heat-row i[data-l="4"] { background: var(--duo-heat-4); }
 
+/* Точка-статус признака «Дисциплины»: зелёный / жёлтый / красный, «нет данных» — пустой кружок. */
+.duo-dot { width: 10px; height: 10px; border-radius: 999px; display: inline-block; background: var(--duo-border-strong); }
+.duo-dot[data-s="good"] { background: var(--duo-green); }
+.duo-dot[data-s="warn"] { background: var(--duo-orange); }
+.duo-dot[data-s="bad"] { background: var(--duo-red); }
+.duo-dot[data-s="none"] { background: transparent; box-shadow: inset 0 0 0 2px var(--duo-border-strong); }
+
+/* Открытое окошко внутри карточки — поверх соседних карточек (у них свой слой из-за анимации). */
+.duo-card:has([role="dialog"]) { position: relative; z-index: 5; }
+.duo-card--quiet:has([role="dialog"]) > * { opacity: 1; }
+
 /* Показатели в карточке: 4 в ряд, в узкой карточке — 2. */
 .duo-cq { container-type: inline-size; }
 .duo-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }

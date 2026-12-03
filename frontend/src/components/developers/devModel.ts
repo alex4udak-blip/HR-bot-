@@ -4,7 +4,7 @@
  * (__tests__/devModel.test.ts). Игровой части (очки, серии, лига) нет —
  * владелец: «больше официальный рабочий».
  */
-import type { Developer, DeveloperDay, DeveloperProject } from "@/services/api/projects";
+import type { Developer, DeveloperDay, DeveloperDiscipline, DeveloperProject, DisciplineStatus } from "@/services/api/projects";
 import { pluralRu } from "@/utils/plural";
 
 export const PERIODS = [7, 30, 90] as const;
@@ -20,8 +20,9 @@ export function parsePeriod(raw: string | null): Period {
  * Задача весит больше отчёта, отчёт — больше сообщений; болтовня выше десяти
  * сообщений день «ярче» не делает.
  */
-export function dayWeight(d: Pick<DeveloperDay, "tasks_done" | "messages" | "reports">): number {
-  return d.tasks_done * 3 + d.reports * 2 + Math.min(d.messages, 10);
+export function dayWeight(d: Pick<DeveloperDay, "tasks_done" | "messages" | "reports" | "commits">): number {
+  // Код — факт «работал», а не количество: 60 коммитов с ИИ-помощником день ярче не делают.
+  return d.tasks_done * 3 + d.reports * 2 + (d.commits ? 2 : 0) + Math.min(d.messages, 10);
 }
 
 /** Уровень клетки 0–4 относительно самого насыщенного дня человека. */
@@ -56,6 +57,7 @@ export function dayTitle(d: DeveloperDay): string {
   const parts = [
     d.tasks_done && `${d.tasks_done} ${pluralRu(d.tasks_done, "задача", "задачи", "задач")}`,
     d.messages && `${d.messages} ${pluralRu(d.messages, "сообщение", "сообщения", "сообщений")}`,
+    d.commits && "код",
     d.reports && "отчёт",
   ].filter(Boolean);
   return `${when}: ${parts.length ? parts.join(" · ") : "нет активности"}`;
@@ -126,4 +128,117 @@ export function matchesSearch(dev: Developer, q: string): boolean {
     (dev.telegram_username || "").toLowerCase().includes(s.replace(/^@/, "")) ||
     dev.projects.some((p) => p.name.toLowerCase().includes(s))
   );
+}
+
+// ── «Дисциплина» (03.12.2026) ──────────────────────────────────────────────
+// Владелец: «нам не надо много технических данных, больше про дисциплину и
+// организованность». Каждый признак — одна строка: что видно и почему цвет.
+
+export type DisciplineItem = {
+  key: "rhythm" | "reports" | "tasks_code" | "hours" | "deploy";
+  title: string;
+  value: string;
+  hint?: string;
+  status: DisciplineStatus;
+};
+
+export const STATUS_TONE: Record<DisciplineStatus, "green" | "orange" | "red" | undefined> = {
+  good: "green",
+  warn: "orange",
+  bad: "red",
+  none: undefined,
+};
+
+const days = (n: number) => `${n} ${pluralRu(n, "день", "дня", "дней")}`;
+const shortDay = (iso: string) =>
+  new Date(`${iso.slice(0, 10)}T00:00:00`).toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
+const listDays = (list: string[]) => list.slice(0, 5).map(shortDay).join(", ") + (list.length > 5 ? "…" : "");
+const pct = (part: number, all: number) => (all ? Math.round((part / all) * 100) : 0);
+
+export function disciplineItems(d: DeveloperDiscipline, githubConnected: boolean): DisciplineItem[] {
+  const noCode = !githubConnected ? "GitHub не подключён" : "GitHub не привязан к человеку";
+  const r = d.rhythm;
+  const rep = d.reports;
+  const tc = d.tasks_code;
+  const h = d.hours;
+  const dep = d.deploy;
+
+  const repParts: string[] = [];
+  if (rep.work_without_report.length) repParts.push(`работал без отчёта — ${days(rep.work_without_report.length)}`);
+  if (rep.report_without_work?.length) repParts.push(`отчёт без дела — ${days(rep.report_without_work.length)}`);
+  const repHint = [
+    rep.work_without_report.length ? `Без отчёта: ${listDays(rep.work_without_report)}` : "",
+    rep.report_without_work?.length ? `Отчёт без кода и задач: ${listDays(rep.report_without_work)}` : "",
+    rep.report_without_work === null ? "«Отчёт без дела» не считаем: код человека не виден" : "",
+  ].filter(Boolean).join("; ");  // «нояб.» уже с точкой — «. » давало «нояб..»
+
+  return [
+    {
+      key: "rhythm",
+      title: "Ритм",
+      status: r.status,
+      value: r.workdays ? `работал ${r.active} из ${days(r.workdays)}` : "рабочих дней ещё не было",
+      hint: r.workdays
+        ? r.longest_gap
+          ? `Самая длинная пауза — ${r.longest_gap} ${pluralRu(r.longest_gap, "рабочий день", "рабочих дня", "рабочих дней")} подряд`
+          : "Без пауз"
+        : undefined,
+    },
+    {
+      key: "reports",
+      title: "Отчёт и дело",
+      status: rep.status,
+      value: rep.status === "none" ? "нет ни отчётов, ни закрытых задач и кода" : repParts.length ? repParts.join(", ") : "сходится",
+      hint: repHint || undefined,
+    },
+    {
+      key: "tasks_code",
+      title: "Задачи и код",
+      status: tc.status,
+      value:
+        tc.status === "none"
+          ? !d.code_known ? noCode : tc.checked ? "" : "нет закрытых задач в проектах с репозиторием"
+          : tc.without_code
+            ? `${tc.without_code} из ${tc.checked} закрыты без кода`
+            : `у всех ${tc.checked} закрытых задач есть код`,
+      hint: tc.examples.length
+        ? "Закрыта, а коммитов в проекте за неделю до этого нет: " +
+          tc.examples.map((t) => (t.key ? `${t.key} ${t.title}` : t.title)).join(" · ")
+        : "Код ищем в репозиториях проекта за неделю до закрытия задачи",
+    },
+    {
+      key: "hours",
+      title: "Режим",
+      status: h.status,
+      value:
+        h.status === "none"
+          ? !d.code_known ? noCode : "мало коммитов, чтобы судить"
+          : h.night || h.weekend
+            ? `ночью ${pct(h.night, h.commits)}%, в выходные ${pct(h.weekend, h.commits)}%`
+            : "в рабочее время",
+      hint: "Ночь — с 23 до 6 по Москве. Это сигнал перегруза или планирования, а не нарушение",
+    },
+    {
+      key: "deploy",
+      title: "Выкатка",
+      status: dep.status,
+      value:
+        dep.status === "none"
+          ? !d.code_known ? noCode : "нет данных о деплоях проектов"
+          : dep.worst_days <= 2 && dep.projects.every((p) => p.waiting_days <= 2)
+            ? dep.projects.some((p) => p.commits) ? "код выкатывается вовремя" : "всё выкачено"
+            : `код ждёт выкатки ${days(dep.worst_days)} · ${dep.projects[0].name}`,
+      hint: "Код в основной ветке, а успешного деплоя Saturn после него ещё не было",
+    },
+  ];
+}
+
+/** Сколько признаков требуют внимания (жёлтые и красные). */
+export function disciplineIssues(items: DisciplineItem[]): number {
+  return items.filter((i) => i.status === "warn" || i.status === "bad").length;
+}
+
+/** «login:boris-gh» → «boris-gh», «email:a@b.c» → «a@b.c». */
+export function identityLabel(key: string): string {
+  return key.replace(/^(login|email):/, "");
 }
