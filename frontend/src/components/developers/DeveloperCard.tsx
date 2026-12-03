@@ -1,13 +1,13 @@
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import {
-  AlertTriangle, CheckCircle2, ChevronDown, CircleDot, Loader2, MessageCircle, MinusCircle, Rocket, ScrollText, XCircle,
+  AlertTriangle, CheckCircle2, ChevronDown, CircleDot, Clock, Loader2, MessageCircle, MinusCircle, Rocket, ScrollText, XCircle,
 } from "lucide-react";
 import type { Developer, DeveloperProject, GithubAuthor } from "@/services/api/projects";
 import { DuoAvatar, DuoCount, DuoPill, DuoProgress, stagger } from "@/components/duo/Duo";
 import { pluralRu } from "@/utils/plural";
 import {
-  agoLabel, dayTitle, deployState, disciplineIssues, disciplineItems, heatCells, projectProgress, ROLE_LABEL,
+  agoLabel, dayTitle, disciplineIssues, disciplineItems, heatCells, projectProgress, ROLE_LABEL, shipLine,
   type DisciplineItem,
 } from "./devModel";
 import { GithubLink } from "./GithubLink";
@@ -26,32 +26,33 @@ function Stat({ icon, value, label, tone }: { icon: ReactNode; value: ReactNode;
   );
 }
 
+const SHIP_ICON = {
+  green: <CheckCircle2 size={14} style={{ color: "var(--duo-green)" }} />,
+  orange: <Clock size={14} style={{ color: "var(--duo-orange)" }} />,
+  red: <XCircle size={14} style={{ color: "var(--duo-red)" }} />,
+  blue: <Loader2 size={14} style={{ color: "var(--duo-blue)" }} />,
+  muted: <MinusCircle size={14} style={{ color: "var(--duo-faint)" }} />,
+};
+const SHIP_COLOR = {
+  green: "var(--duo-muted)",
+  orange: "var(--duo-orange-text)",
+  red: "var(--duo-red-text)",
+  blue: "var(--duo-muted)",
+  muted: "var(--duo-faint)",
+};
+
+/** Дошёл ли код проекта до прода — итог, а не число деплоев (их Saturn запускает сам на пуш). */
 function DeployLine({ p }: { p: DeveloperProject }) {
   if (!p.deploys) {
     return <span style={{ fontSize: 12, color: "var(--duo-faint)" }}>Saturn: проект не связан</span>;
   }
-  const d = p.deploys;
-  if (d.unavailable) {
-    return <span style={{ fontSize: 12, color: "var(--duo-faint)" }}>Saturn не ответил — деплои не загрузились</span>;
-  }
-  // Идущий или стоящий в очереди деплой — не ошибка (раньше рисовался красным крестиком).
-  const state = deployState(d.last_status);
+  const line = shipLine(p.deploys);
   return (
-    <span style={{ fontSize: 12, color: "var(--duo-muted)", display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}
-      title={d.last_message ? `Последний деплой: ${d.last_message}` : undefined}>
-      <Rocket size={14} style={{ color: "var(--duo-purple)" }} />
-      {d.count} {pluralRu(d.count, "деплой", "деплоя", "деплоев")} за период
-      {d.failed > 0 && <span style={{ color: "var(--duo-red-text)" }}>· {d.failed} с ошибкой</span>}
-      {d.last_at && (
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-          · последний
-          {state === "ok" && <CheckCircle2 size={13} style={{ color: "var(--duo-green)" }} aria-label="успешно" />}
-          {state === "failed" && <XCircle size={13} style={{ color: "var(--duo-red)" }} aria-label="с ошибкой" />}
-          {state === "running" && <Loader2 size={13} style={{ color: "var(--duo-blue)" }} aria-label="идёт" />}
-          {state === "other" && <MinusCircle size={13} style={{ color: "var(--duo-faint)" }} aria-label={d.last_status || ""} />}
-          {agoLabel(d.last_at)}
-        </span>
-      )}
+    <span style={{ fontSize: 12, color: SHIP_COLOR[line.tone], display: "inline-flex", alignItems: "center", gap: 6 }}
+      title={line.hint}>
+      <Rocket size={14} style={{ color: "var(--duo-purple)" }} aria-hidden />
+      {SHIP_ICON[line.tone]}
+      {line.text}
     </span>
   );
 }

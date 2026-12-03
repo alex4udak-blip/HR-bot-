@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...models.database import Chat, EveningReport, Message, SaturnApplication, SaturnProject
 from ...services import developer_activity as act
 from ...services import github_activity as gh
-from ...services.saturn_deploys import deploys_by_project, saturn_connected
+from ...services.saturn_deploys import deploys_by_project, saturn_connected, saturn_members
 from pydantic import BaseModel
 
 from .common import (
@@ -31,9 +31,6 @@ from .common import (
 # команды — московские. Сообщение в 01:30 по Москве — это уже следующий день.
 DAY_SHIFT = timedelta(hours=3)
 CLOSED = {TaskStatus.done.value, TaskStatus.cancelled.value}
-# Статусы Saturn (Coolify): finished, failed, in_progress, queued, cancelled-by-user.
-# Идущий или стоящий в очереди деплой — не ошибка.
-FAILED_DEPLOY = {"failed", "error"}
 
 
 def _sv(v) -> str:
@@ -228,8 +225,8 @@ async def get_developers(
         activity[r.user_id].day(r.report_date).reports += 1
         activity[r.user_id].touch(r.created_at)
 
-    # --- Деплои проектов (Saturn).
-    deploys = await deploys_by_project(db, sorted(projects))
+    # --- Деплои проектов (Saturn) — за весь период и чуть раньше (нужен выкаченный на старте).
+    deploys = await deploys_by_project(db, sorted(projects), start_dt - act.TASK_CODE_LOOKBACK)
 
     # --- GitHub: коммиты (только КОГДА и КТО) — для «Дисциплины».
     full_access = visible is None
@@ -242,21 +239,25 @@ async def get_developers(
             if at >= start_dt:
                 activity[uid].day(_day(at)).commits += 1
 
+    ship = _ship_by_project(deploys, git, now)
+    members = await saturn_members() if deploys else None
+    incidents = _broken_by_user(deploys, git, users, members, projects, start_dt, now)
+
     def deploy_info(pid: int):
         if deploys is None or pid not in deploys:
             return None
-        items = deploys[pid]
-        if items is None:   # Saturn не ответил по этому проекту — не «0 деплоев»
-            return {"unavailable": True, "count": 0, "failed": 0, "last_at": None,
-                    "last_status": None, "last_message": None}
-        in_period = [d for d in items if d["at"] and d["at"] >= start_dt]
-        last = items[0] if items else None
+        if deploys[pid] is None:   # Saturn не ответил по этому проекту — не «всё хорошо»
+            return {"unavailable": True, "state": "none"}
+        st = ship.get(pid) or {"state": "none"}
+        by = None
+        if st.get("trigger") in ("manual", "api") and members:
+            last = next((d for d in deploys[pid] if d.get("at") == st.get("last_at")), None)
+            m = members.get(last.get("saturn_user_id")) if last else None
+            by = (m or {}).get("name")
         return {
-            "count": len(in_period),
-            "failed": sum(1 for d in in_period if d["status"] in FAILED_DEPLOY),
-            "last_at": last["at"] if last else None,
-            "last_status": last["status"] if last else None,
-            "last_message": last["message"] if last else None,
+            "state": st["state"], "since": st.get("since"), "last_at": st.get("last_at"),
+            "last_ok_at": st.get("last_ok_at"), "trigger": st.get("trigger"), "by": by,
+            "message": st.get("message"), "commits": st.get("commits", 0),
         }
 
     expected_reports = act.workdays_between(start, today)
@@ -303,7 +304,7 @@ async def get_developers(
         top_chats = sorted(chat_msgs[uid].items(), key=lambda kv: -kv[1])[:5]
         discipline = _discipline(
             uid, a, start, start_dt, today, now, report_days[uid], done_tasks[uid], projects,
-            git, commits_by_up, deploys,
+            git, commits_by_up, deploys, incidents.get(uid, []),
         )
         result.append({
             "user_id": uid,
@@ -395,7 +396,7 @@ async def _github_block(db, org, users: dict, projects: dict, start_dt: datetime
 
     empty = {"connected": gh.github_connected(), "identities": identities, "unmatched": [],
              "commit_times": {}, "by_user_project": {}, "repo_project": {}, "deploy_branch": {},
-             "default_branch": {}, "known_users": set()}
+             "default_branch": {}, "known_users": set(), "repo_commits": {}, "sha_author": {}}
     data = await gh.fetch_activity(start_dt - act.TASK_CODE_LOOKBACK) if gh.github_connected() else None
     if data is None:
         empty["connected"] = False
@@ -406,9 +407,14 @@ async def _github_block(db, org, users: dict, projects: dict, start_dt: datetime
     by_user_project: dict[tuple[int, int], list[datetime]] = defaultdict(list)
     unmatched: dict[str, dict] = {}
     known_users: set[int] = set()
+    repo_commits: dict[str, list[dict]] = defaultdict(list)   # основная ветка, от новых к старым
+    sha_author: dict[str, int] = {}
     for c in data["commits"]:
+        repo_commits[c["repo"]].append({"at": c["at"], "sha": c["sha"]})
         keys = gh.identity_keys(c["login"], c["email"])
         uid = next((key_to_uid[k] for k in keys if k in key_to_uid), None)
+        if uid is not None and c["sha"]:
+            sha_author[c["sha"][:12]] = uid
         if uid is None:
             if c["at"] >= start_dt and keys:
                 k = keys[0]
@@ -436,12 +442,87 @@ async def _github_block(db, org, users: dict, projects: dict, start_dt: datetime
         "repo_project": repo_project, "deploy_branch": deploy_branch,
         "default_branch": {r: v.get("default_branch") for r, v in data["repos"].items()},
         "known_users": known_users,
+        "repo_commits": {r: sorted(v, key=lambda c: c["at"], reverse=True) for r, v in repo_commits.items()},
+        "sha_author": sha_author,
     }
+
+
+def _app_groups(items: list[dict]) -> dict[str, list[dict]]:
+    """Деплои проекта по приложениям (у каждого — свой итог и свои эпизоды)."""
+    groups: dict[str, list[dict]] = defaultdict(list)
+    for d in items:
+        groups[d.get("app_uuid") or ""].append(d)
+    return groups
+
+
+def _app_commits(git: dict, app: dict) -> Optional[list[dict]]:
+    """Коммиты основной ветки репозитория приложения; None — сверять не с чем.
+
+    Saturn собирает другую ветку — коммиты основной к этому деплою не относятся.
+    """
+    repo = gh.repo_key(app.get("repo"))
+    if not git["connected"] or not repo or repo not in git["default_branch"]:
+        return None
+    default = git["default_branch"].get(repo)
+    if app.get("branch") and default and app["branch"] != default:
+        return None
+    return git["repo_commits"].get(repo, [])
+
+
+def _ship_by_project(deploys: Optional[dict], git: dict, now: datetime) -> dict[int, dict]:
+    """Итог проекта: выкачен / ждёт выкатки / сборка сломана (худшее из приложений)."""
+    out: dict[int, dict] = {}
+    for pid, items in (deploys or {}).items():
+        if not items:
+            continue
+        # Сборка — по приложению (упало одно — сломано); выкаченность — по репозиторию
+        # (одно приложение из нескольких на том же репозитории выкатило коммит — код на проде).
+        states = [act.ship_state(app_items, None, now) for app_items in _app_groups(items).values()]
+        by_repo: dict[tuple, list[dict]] = defaultdict(list)
+        for d in items:
+            by_repo[(gh.repo_key(d.get("repo")), d.get("branch"))].append(d)
+        for repo_items in by_repo.values():
+            wait = act.waiting_state(repo_items, _app_commits(git, repo_items[0]), now)
+            if wait:
+                states.append({**states[0], **wait} if states else wait)
+        out[pid] = act.worst_ship(states)
+    return out
+
+
+def _broken_by_user(deploys: Optional[dict], git: dict, users: dict, members: Optional[dict],
+                    projects: dict, start_dt: datetime, now: datetime) -> dict[int, list[dict]]:
+    """Сломанные сборки за период — на того, чей коммит сломал.
+
+    Автор — по коммиту из GitHub; если коммит не узнан, а деплой ручной/по API —
+    тот, кто его нажал (почта участника команды Saturn = почта аккаунта).
+    """
+    by_email = {}
+    for uid, u in users.items():
+        for e in [u.email, *(u.additional_emails or [])]:
+            if e:
+                by_email[e.lower()] = uid
+    out: dict[int, list[dict]] = defaultdict(list)
+    for pid, items in (deploys or {}).items():
+        if not items:
+            continue
+        for app_items in _app_groups(items).values():
+            for st in act.broken_streaks(app_items, now):
+                if not st["open"] and (st["start"] is None or st["start"] < start_dt):
+                    continue
+                uid = git["sha_author"].get((st["commit"] or "")[:12])
+                if uid is None and st["trigger"] in ("manual", "api") and members:
+                    email = (members.get(st["saturn_user_id"]) or {}).get("email")
+                    uid = by_email.get(email or "")
+                if uid is None:
+                    continue
+                out[uid].append({"project_id": pid, "name": projects[pid].name if pid in projects else "",
+                                 "hours": st["hours"], "open": st["open"], "start": st["start"]})
+    return out
 
 
 def _discipline(uid, a: act.Activity, start: date, start_dt: datetime, today: date, now: datetime,
                 report_days: set[date], tasks: list[dict], projects: dict, git: dict,
-                commits_by_up: dict, deploys: Optional[dict]) -> dict:
+                commits_by_up: dict, deploys: Optional[dict], broken: list[dict]) -> dict:
     active = {d for d, t in a.days.items() if t.active}
     worked = {d for d, t in a.days.items() if t.worked}
     code_known = uid in git["known_users"]
@@ -471,7 +552,7 @@ def _discipline(uid, a: act.Activity, start: date, start_dt: datetime, today: da
             items = deploys.get(pid)
             if not items:
                 continue
-            last_ok = next((d["at"] for d in items if d["status"] in ("finished", "success") and d["at"]), None)
+            last_ok = next((d["at"] for d in items if d["status"] in act.OK_DEPLOY and d["at"]), None)
             if last_ok is None:
                 continue
             pending[pid] = [t for t in user_commits.get(pid, []) if t > last_ok]
@@ -483,7 +564,12 @@ def _discipline(uid, a: act.Activity, start: date, start_dt: datetime, today: da
         "reports": act.reports_vs_work(report_days, worked, start, today, code_known),
         "tasks_code": act.tasks_vs_code(tasks_rows, user_commits, linked),
         "hours": act.work_hours(msk) if code_known else {"commits": 0, "night": 0, "weekend": 0, "status": "none"},
-        "deploy": act.deploy_lag(pending, names, now),
+        "deploy": act.shipping(
+            [{"project_id": pid, "name": names.get(pid, ""), "commits": len(t),
+              "waiting_days": (now - min(t)).days} for pid, t in pending.items() if t],
+            broken,
+            known=bool(pending) or bool(broken) or (code_known and bool(deploys)),
+        ),
         "code_known": code_known,
     }
 

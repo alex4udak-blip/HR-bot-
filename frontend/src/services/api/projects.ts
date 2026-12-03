@@ -698,13 +698,27 @@ export const getSaturnSyncStatus = async (): Promise<SaturnSyncStatus> => {
 // РАЗРАБОТЧИКИ (вкладка «Разработчики», 01.12.2026)
 // ============================================================
 
+/**
+ * Итог проекта по Saturn (03.12.2026): не число деплоев (85% — автоматические на
+ * пуш, их число повторяет GitHub), а дошёл ли код до прода.
+ * broken — последний деплой упал (since — первое падение подряд); waiting — в
+ * основной ветке есть коммиты новее выкаченного (since — самый старый); running —
+ * деплой идёт; ok — выкачено; none — деплоев не было.
+ */
+export type ShipState = 'ok' | 'running' | 'waiting' | 'broken' | 'none';
+
 export interface DeveloperDeploys {
-  count: number;
-  failed: number;
-  last_at: string | null;
-  last_status: string | null;
-  last_message: string | null;
-  /** Saturn не ответил по проекту — данных нет (не «0 деплоев»). */
+  state: ShipState;
+  since?: string | null;
+  last_at?: string | null;
+  last_ok_at?: string | null;
+  /** Как запущен последний деплой: webhook — сам по пушу, manual — кнопкой, api — токеном. */
+  trigger?: 'webhook' | 'manual' | 'api' | null;
+  /** Кто нажал последний ручной деплой (имя в Saturn). */
+  by?: string | null;
+  message?: string | null;
+  commits?: number;
+  /** Saturn не ответил по проекту — данных нет (не «всё хорошо»). */
   unavailable?: boolean;
 }
 
@@ -757,8 +771,12 @@ export interface DeveloperDiscipline {
   };
   hours: { commits: number; night: number; weekend: number; status: DisciplineStatus };
   deploy: {
+    /** Проекты, где код человека ждёт выкатки. */
     projects: { project_id: number; name: string; commits: number; waiting_days: number }[];
     worst_days: number;
+    /** Сборки, которые сломал коммит человека и не чинили дольше суток. */
+    broken: { project_id: number; name: string; hours: number; open: boolean; start: string | null }[];
+    broken_now: boolean;
     status: DisciplineStatus;
   };
 }

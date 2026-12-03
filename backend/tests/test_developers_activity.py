@@ -139,21 +139,30 @@ async def test_lead_sees_only_own_department(client, db_session, organization, a
     assert [d["name"] for d in r.json()["developers"]] == ["Анна"]
 
 
+def _dep(at, status, commit="", app="app-1", trigger="webhook", user=None, message=""):
+    return {"at": at, "status": status, "commit": commit, "message": message or commit, "app": "backend",
+            "app_uuid": app, "repo": "https://github.com/Team/Saturn.git", "branch": "main",
+            "trigger": trigger, "saturn_user_id": user}
+
+
 @pytest.mark.asyncio
-async def test_deploys_shown_per_project(client, db_session, organization, admin_user, org_owner, monkeypatch):
+async def test_deploys_show_outcome_not_count(client, db_session, organization, admin_user, org_owner, monkeypatch):
+    """85% деплоев — автоматические на пуш, их число повторяет GitHub: показываем итог."""
     anna, boris, max_, proj = await _world(db_session, organization, admin_user)
     now = datetime.utcnow()
 
-    async def fake(db, project_ids):
+    async def fake(db, project_ids, since=None):
         return {proj.id: [
-            {"at": now - timedelta(hours=1), "status": "failed", "commit": "abc", "message": "fix", "app": "backend"},
-            {"at": now - timedelta(days=2), "status": "finished", "commit": "def", "message": "feat", "app": "frontend"},
-            {"at": now - timedelta(days=90), "status": "finished", "commit": "0ld", "message": "old", "app": "backend"},
+            _dep(now - timedelta(hours=1), "failed", "abc", message="fix"),
+            _dep(now - timedelta(days=2), "finished", "def", app="app-2"),
+            _dep(now - timedelta(days=3), "finished", "0ld"),
         ]}
     monkeypatch.setattr(dev_route, "deploys_by_project", fake)
     r = await client.get("/api/projects/developers?days=30", headers=_h(admin_user))
     d = r.json()["developers"][0]["projects"][0]["deploys"]
-    assert (d["count"], d["failed"], d["last_status"], d["last_message"]) == (2, 1, "failed", "fix")
+    # Одно приложение сломано час назад, другое выкачено — у проекта худшее.
+    assert (d["state"], d["message"]) == ("broken", "fix")
+    assert "count" not in d
     assert r.json()["saturn"]["connected"] is True
 
 
@@ -200,18 +209,18 @@ async def test_running_deploy_is_not_failed_and_silent_saturn_is_not_zero(
     await db_session.commit()
     now = datetime.utcnow()
 
-    async def fake(db, project_ids):
+    async def fake(db, project_ids, since=None):
         return {
             proj.id: [
-                {"at": now, "status": "in_progress", "commit": "a", "message": "идёт", "app": "backend"},
-                {"at": now - timedelta(hours=1), "status": "queued", "commit": "b", "message": "ждёт", "app": "backend"},
+                _dep(now, "in_progress", "a"),
+                _dep(now - timedelta(hours=1), "queued", "b"),
             ],
             other.id: None,   # Saturn по проекту не ответил
         }
     monkeypatch.setattr(dev_route, "deploys_by_project", fake)
     r = await client.get("/api/projects/developers", headers=_h(admin_user))
     projects = {p["name"]: p["deploys"] for p in r.json()["developers"][0]["projects"]}
-    assert (projects["Saturn"]["count"], projects["Saturn"]["failed"]) == (2, 0)
+    assert projects["Saturn"]["state"] == "running"
     assert projects["Mars"]["unavailable"] is True
 
 
@@ -253,16 +262,55 @@ def test_tasks_vs_code_looks_a_week_back_in_project_repos():
     assert act.tasks_vs_code(tasks, {}, set())["status"] == "none"
 
 
-def test_work_hours_and_deploy_lag():
+def test_work_hours():
     base = datetime(2026, 11, 4, 14)                     # среда
     times = [base] * 6 + [datetime(2026, 11, 4, 2), datetime(2026, 11, 7, 13)]
     h = act.work_hours(times)
     assert (h["night"], h["weekend"], h["status"]) == (1, 1, "warn")
     assert act.work_hours(times[:3])["status"] == "none"
-    now = datetime(2026, 11, 20)
-    d = act.deploy_lag({1: [datetime(2026, 11, 10)], 2: []}, {1: "Saturn"}, now)
-    assert (d["worst_days"], d["status"], d["projects"][0]["name"]) == (10, "bad", "Saturn")
-    assert act.deploy_lag({}, {}, now)["status"] == "none"
+
+
+def test_ship_state_compares_live_commit_with_main():
+    now = datetime(2026, 11, 20, 12)
+    deploys = [_dep(now - timedelta(days=3), "finished", "c0ffee0123456789")]
+    main = [{"at": now - timedelta(days=2), "sha": "beefbeef0000"},
+            {"at": now - timedelta(days=3, hours=1), "sha": "c0ffee012345"}]
+    w = act.ship_state(deploys, main, now)
+    # После выкаченного коммита в ветке есть ещё один — ждёт 2 дня (или автодеплой не сработал).
+    assert (w["state"], w["since"], w["commits"]) == ("waiting", now - timedelta(days=2), 1)
+    assert act.ship_state(deploys, main[1:], now)["state"] == "ok"
+    assert act.ship_state(deploys, None, now)["state"] == "ok"           # GitHub не видит — не гадаем
+    fresh = [{"at": now - timedelta(minutes=5), "sha": "f00d00000000"}] + main[1:]
+    assert act.ship_state(deploys, fresh, now)["state"] == "ok"          # пуш только что
+    broken = [_dep(now - timedelta(hours=1), "failed", "x"), _dep(now - timedelta(hours=5), "failed", "y"),
+              *deploys]
+    b = act.ship_state(broken, main, now)
+    assert (b["state"], b["since"]) == ("broken", now - timedelta(hours=5))
+    assert act.ship_state([_dep(now, "cancelled-by-user")], None, now)["state"] == "none"
+
+
+def test_broken_streaks_and_shipping():
+    now = datetime(2026, 11, 20, 12)
+    deploys = [                                  # от новых к старым
+        _dep(now - timedelta(hours=2), "failed", "new1"),                    # сломано сейчас
+        _dep(now - timedelta(days=1), "finished", "ok2"),
+        _dep(now - timedelta(days=3), "failed", "bad2"),
+        _dep(now - timedelta(days=4), "failed", "bad1", trigger="manual", user=7),
+        _dep(now - timedelta(days=5), "finished", "ok1"),
+    ]
+    st = act.broken_streaks(deploys, now)
+    assert [(s["commit"], s["open"], s["hours"]) for s in st] == [("new1", True, 2.0), ("bad1", False, 72.0)]
+    assert st[1]["saturn_user_id"] == 7
+    # Сломал и починил за сутки — не замечание; сутки и больше — да.
+    quick = [{"project_id": 1, "name": "S", "hours": 2.0, "open": True}]
+    assert act.shipping([], quick, known=True)["status"] == "good"
+    left = [{"project_id": 1, "name": "S", "hours": 72.0, "open": False}]
+    r = act.shipping([], left, known=True)
+    assert (r["status"], r["broken"][0]["hours"]) == ("warn", 72.0)
+    assert act.shipping([], left * 2, known=True)["status"] == "bad"
+    waiting = [{"project_id": 1, "name": "S", "commits": 1, "waiting_days": 10}]
+    assert act.shipping(waiting, [], known=True)["status"] == "bad"
+    assert act.shipping([], [], known=False)["status"] == "none"
 
 
 def test_repo_key_normalizes_saturn_and_github_forms():
@@ -287,9 +335,9 @@ async def _github_world(db, organization, admin_user, monkeypatch):
     await db.commit()
     now = datetime.utcnow()
     commits = [
-        {"repo": "team/saturn", "login": "boris-gh", "email": "b@x.io", "name": "Boris", "at": now - timedelta(days=1), "sha": "1"},
-        {"repo": "team/saturn", "login": None, "email": "anna@t.io", "name": "Anna", "at": now - timedelta(days=20), "sha": "2"},
-        {"repo": "team/saturn", "login": "ghost", "email": "g@x.io", "name": "Ghost", "at": now - timedelta(hours=5), "sha": "3"},
+        {"repo": "team/saturn", "login": "boris-gh", "email": "b@x.io", "name": "Boris", "at": now - timedelta(days=2), "sha": "b0b0b0b0b0b0"},
+        {"repo": "team/saturn", "login": None, "email": "anna@t.io", "name": "Anna", "at": now - timedelta(days=20), "sha": "a11a11a11a11"},
+        {"repo": "team/saturn", "login": "ghost", "email": "g@x.io", "name": "Ghost", "at": now - timedelta(hours=5), "sha": "9405795a0000"},
     ]
 
     async def fake_fetch(since):
@@ -346,3 +394,89 @@ async def test_github_off_means_no_code_verdicts(client, db_session, organizatio
     d = data["developers"][0]["discipline"]
     assert d["tasks_code"]["status"] == "none" and d["hours"]["status"] == "none"
     assert d["rhythm"]["status"] in ("good", "warn", "bad")
+
+
+@pytest.mark.asyncio
+async def test_broken_build_is_on_author_of_commit(client, db_session, organization, admin_user, org_owner, monkeypatch):
+    """Коммит Бориса уронил сборку два дня назад, успешного деплоя с тех пор нет."""
+    anna, boris, proj = await _github_world(db_session, organization, admin_user, monkeypatch)
+    await client.put(f"/api/projects/developers/{boris.id}/github", json={"identities": ["boris-gh"]},
+                     headers=_h(admin_user))
+    now = datetime.utcnow()
+
+    async def fake(db, project_ids, since=None):
+        return {proj.id: [
+            _dep(now - timedelta(hours=1), "failed", "9405795a0000ffff"),          # чужой коммит поверх
+            _dep(now - timedelta(days=2) + timedelta(minutes=5), "failed", "b0b0b0b0b0b0ffff"),  # коммит Бориса
+            _dep(now - timedelta(days=21), "finished", "a11a11a11a11ffff"),
+        ]}
+    monkeypatch.setattr(dev_route, "deploys_by_project", fake)
+    data = (await client.get("/api/projects/developers?days=30", headers=_h(admin_user))).json()
+    devs = {d["name"]: d for d in data["developers"]}
+    dep_b = devs["Борис"]["discipline"]["deploy"]
+    assert dep_b["broken_now"] is True and dep_b["status"] in ("warn", "bad")
+    assert dep_b["broken"][0]["name"] == "Saturn"
+    assert devs["Анна"]["discipline"]["deploy"]["broken"] == []
+    assert devs["Борис"]["projects"][0]["deploys"]["state"] == "broken"
+
+
+@pytest.mark.asyncio
+async def test_saturn_deploys_are_paged_until_period_start(monkeypatch):
+    """Раньше бралось 100 последних — у активного приложения это 3–57 дней, и 30/90 дней обрезались."""
+    import httpx
+    from api.services import saturn_deploys as sd
+    now = datetime(2026, 12, 3, 12)
+    all_items = [{"created_at": (now - timedelta(hours=4 * i)).isoformat() + "Z", "status": "finished",
+                  "commit": f"{i:040x}", "commit_message": "m", "triggered_by": "webhook"} for i in range(350)]
+    calls = []
+
+    def handler(request):
+        skip, take = int(request.url.params["skip"]), int(request.url.params["take"])
+        calls.append(skip)
+        return httpx.Response(200, json={"count": 350, "deployments": all_items[skip:skip + take]})
+
+    sd._cache.clear()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        rows = await sd._fetch_app(client, "app-x", now - timedelta(days=30))
+    assert calls == [0, 100]                   # 30 дней = 180 деплоев: две страницы, дальше не идём
+    assert rows[-1]["at"] < now - timedelta(days=30)   # есть и выкаченный ДО периода
+    assert rows[0]["trigger"] == "webhook"
+
+
+@pytest.mark.asyncio
+async def test_saturn_rate_limit_is_waited_and_cache_reused(monkeypatch):
+    """У Saturn лимит 200 запросов: 429 — подождать и повторить; 90 дней покрывают и 30."""
+    import httpx
+    from api.services import saturn_deploys as sd
+    now = datetime(2026, 12, 3, 12)
+    items = [{"created_at": (now - timedelta(days=i)).isoformat() + "Z", "status": "finished",
+              "commit": f"{i:040x}", "commit_message": "m"} for i in range(95)]
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.params["skip"])
+        if len(calls) == 1:
+            return httpx.Response(429, headers={"retry-after": "0"})
+        return httpx.Response(200, json={"deployments": items})
+
+    sleeps = []
+
+    async def no_sleep(sec):
+        sleeps.append(sec)
+    monkeypatch.setattr(sd.asyncio, "sleep", no_sleep)
+    sd._cache.clear()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        rows = await sd._fetch_app(client, "app-y", now - timedelta(days=90))
+        again = await sd._fetch_app(client, "app-y", now - timedelta(days=30))
+    assert len(rows) == 95 and again is rows
+    assert calls == ["0", "0"] and sleeps == [0.0]       # 429, повтор; второй период — из кэша
+
+
+def test_waiting_is_per_repository_not_per_app():
+    """Из одного репозитория собирают несколько приложений; пересобирается только то, чьи файлы менялись."""
+    now = datetime(2026, 12, 3, 12)
+    main = [{"at": now - timedelta(days=1), "sha": "3a87f748aaaa"}, {"at": now - timedelta(days=1, hours=1), "sha": "3c1714a7bbbb"}]
+    worker = [_dep(now - timedelta(days=1, minutes=50), "finished", "3c1714a7bbbb", app="w")]
+    system = [_dep(now - timedelta(days=1) + timedelta(minutes=2), "finished", "3a87f748aaaa", app="s")]
+    assert act.waiting_state(worker, main, now)["state"] == "waiting"      # одно приложение «отстало»
+    assert act.waiting_state(worker + system, main, now) is None           # но репозиторий выкачен

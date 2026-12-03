@@ -14,8 +14,9 @@
   Сообщение «по проекту» — в чате, привязанном к проекту командой
   ``/chatproject`` (``Chat.project_id``);
 - вечерние отчёты (``EveningReport``) — по одному на день;
-- деплои — уровень ПРОЕКТА, из Saturn (``services/saturn_deploys.py``): кто
-  именно выкатил, Saturn не знает (выкатывает общий токен API).
+- деплои — из Saturn (``services/saturn_deploys.py``). Показываем не число (85%
+  деплоев Saturn запускает сам на пуш — это число пушей из GitHub), а ИТОГ по
+  проекту: код выкачен, ждёт выкатки или сборка сломана (``ship_state``).
 
 Игровой части (очки, серии, лига) НЕТ — владелец 01.12.2026, посмотрев первый
 вариант: «лига не нужна, убрать игровой стиль, больше официальный рабочий».
@@ -196,19 +197,145 @@ def work_hours(commit_times_msk: list[datetime]) -> dict:
     return {"commits": n, "night": night, "weekend": weekend, "status": _status(worst, 0.1, 0.25)}
 
 
-def deploy_lag(pending: dict[int, list[datetime]], names: dict[int, str], now: datetime) -> dict:
-    """Выкатка: код человека лежит в основной ветке, а успешного деплоя после него нет.
+OK_DEPLOY = {"finished", "success"}
+FAILED_DEPLOY = {"failed", "error"}
+RUNNING_DEPLOY = {"in_progress", "queued"}
+WAIT_GRACE = timedelta(minutes=30)      # пуш только что — деплой ещё не успел начаться
+BROKEN_LEFT_HOURS = 24                  # сломал и починил за сутки — рабочий момент
 
-    pending: {project_id: [время коммитов человека ПОСЛЕ последнего успешного деплоя]}
-    — только проекты, где известен и репозиторий, и деплои Saturn.
+
+def _sha_eq(a: Optional[str], b: Optional[str]) -> bool:
+    if not a or not b:
+        return False
+    n = min(len(a), len(b), 12)
+    return n >= 7 and a[:n].lower() == b[:n].lower()
+
+
+def ship_state(deploys: list[dict], commits: Optional[list[dict]], now: datetime) -> dict:
+    """Итог ОДНОГО приложения: выкачен ли код основной ветки.
+
+    deploys — деплои приложения от новых к старым (``at``, ``status``, ``commit``,
+    ``message``, ``trigger``); commits — коммиты основной ветки его репозитория от
+    новых к старым (``at``, ``sha``) или None, если GitHub их не видит.
+
+    state: broken — последний деплой упал (``since`` — первое падение подряд);
+    waiting — в ветке есть коммиты новее выкаченного (``since`` — самый старый из
+    них; ловит и «автодеплой не сработал»); running — деплой идёт; ok; none.
     """
-    if not pending:
-        return {"projects": [], "worst_days": 0, "status": "none"}
-    rows = []
-    for pid, times in pending.items():
-        if times:
-            rows.append({"project_id": pid, "name": names.get(pid, ""), "commits": len(times),
-                         "waiting_days": (now - min(times)).days})
-    rows.sort(key=lambda r: -r["waiting_days"])
-    worst = rows[0]["waiting_days"] if rows else 0
-    return {"projects": rows, "worst_days": worst, "status": _status(worst, 2, 7)}
+    real = [d for d in deploys if d.get("status") in OK_DEPLOY | FAILED_DEPLOY | RUNNING_DEPLOY]
+    if not real:
+        return {"state": "none"}
+    last = real[0]
+    last_ok = next((d for d in real if d["status"] in OK_DEPLOY), None)
+    base = {"last_at": last["at"], "last_ok_at": last_ok["at"] if last_ok else None,
+            "trigger": last.get("trigger"), "message": last.get("message")}
+    if last["status"] in FAILED_DEPLOY:
+        first_fail = last
+        for d in real:
+            if d["status"] in OK_DEPLOY:
+                break
+            if d["status"] in FAILED_DEPLOY:
+                first_fail = d
+        return {**base, "state": "broken", "since": first_fail["at"]}
+    if last["status"] in RUNNING_DEPLOY:
+        return {**base, "state": "running", "since": last["at"]}
+    wait = waiting_state(real, commits, now)
+    if wait:
+        return {**base, **wait}
+    return {**base, "state": "ok"}
+
+
+def waiting_state(deploys: list[dict], commits: Optional[list[dict]], now: datetime) -> Optional[dict]:
+    """Есть ли в основной ветке коммиты новее выкаченного (None — нет или не с чем сверить).
+
+    Считать по РЕПОЗИТОРИЮ, а не по приложению: из одного репозитория Saturn может
+    собирать несколько приложений и пересобирает только те, чьи файлы менялись
+    (Tg Spam, 03.12.2026: последний коммит выкатило одно приложение из пяти, и
+    остальные четыре выглядели «ждущими» сутки). Поэтому deploys — деплои ВСЕХ
+    приложений репозитория, выкачено — что выкатило любое из них.
+    """
+    if not commits:
+        return None
+    last_ok = max((d for d in deploys if d.get("status") in OK_DEPLOY and d.get("at")),
+                  key=lambda d: d["at"], default=None)
+    if last_ok is None:
+        return None
+    idx = next((i for i, c in enumerate(commits) if _sha_eq(c.get("sha"), last_ok.get("commit"))), None)
+    newer = commits[:idx] if idx is not None else [c for c in commits if c["at"] > last_ok["at"]]
+    if not newer:
+        return None
+    since = min(c["at"] for c in newer)
+    if now - since <= WAIT_GRACE:
+        return None
+    return {"state": "waiting", "since": since, "commits": len(newer), "last_ok_at": last_ok["at"]}
+
+
+_SHIP_RANK = {"none": 0, "ok": 1, "running": 2, "waiting": 3, "broken": 4}
+
+
+def worst_ship(states: list[dict]) -> dict:
+    """Итог проекта из итогов его приложений: худший, при равных — более давний."""
+    if not states:
+        return {"state": "none"}
+
+    def key(s: dict):
+        since = s.get("since")
+        return (_SHIP_RANK[s["state"]], -since.timestamp() if since else 0)
+    return max(states, key=key)
+
+
+def broken_streaks(deploys: list[dict], now: datetime) -> list[dict]:
+    """Эпизоды «сборка сломана» одного приложения: подряд упавшие деплои до успешного.
+
+    deploys — от новых к старым. Эпизод: ``start`` (первое падение), ``end`` (успешный
+    деплой после; None — сломано до сих пор), ``hours``, ``commit`` / ``trigger`` /
+    ``saturn_user_id`` первого падения — по ним ищется, чей это коммит.
+    """
+    out: list[dict] = []
+    fixed_at: Optional[datetime] = None
+    first: Optional[dict] = None
+    for d in deploys:          # от новых к старым
+        st = d.get("status")
+        if st in OK_DEPLOY:
+            if first is not None:
+                out.append(_streak(first, fixed_at, now))
+                first = None
+            fixed_at = d["at"]
+        elif st in FAILED_DEPLOY:
+            first = d
+    if first is not None:
+        out.append(_streak(first, fixed_at, now))
+    return out
+
+
+def _streak(first: dict, end: Optional[datetime], now: datetime) -> dict:
+    hours = ((end or now) - first["at"]).total_seconds() / 3600 if first.get("at") else 0
+    return {"start": first["at"], "end": end, "hours": round(hours, 1), "open": end is None,
+            "commit": first.get("commit"), "trigger": first.get("trigger"),
+            "saturn_user_id": first.get("saturn_user_id"), "message": first.get("message")}
+
+
+def shipping(waiting: list[dict], incidents: list[dict], known: bool) -> dict:
+    """«Выкатка» человека: его код ждёт деплоя и сборки, которые он сломал и оставил.
+
+    waiting: [{project_id, name, waiting_days}] — проекты, где коммиты человека
+    новее последнего успешного деплоя; incidents: [{project_id, name, hours, open}]
+    — эпизоды сломанной сборки, начатые его коммитом. Сломал и починил за сутки —
+    не замечание. known — у человека есть что проверять (код виден или есть деплои).
+    """
+    if not known:
+        return {"projects": [], "worst_days": 0, "broken": [], "broken_now": False, "status": "none"}
+    waiting = sorted((w for w in waiting if w["waiting_days"] > 0), key=lambda w: -w["waiting_days"])
+    worst = waiting[0]["waiting_days"] if waiting else 0
+    left = sorted((i for i in incidents if i["hours"] > BROKEN_LEFT_HOURS), key=lambda i: -i["hours"])
+    broken_now = any(i["open"] for i in left)
+    wait_status = _status(worst, 2, 7)
+    if not left:
+        broken_status = "good"
+    elif len(left) == 1 and not (left[0]["open"] and left[0]["hours"] > 72):
+        broken_status = "warn"
+    else:
+        broken_status = "bad"
+    status = max((wait_status, broken_status), key=lambda s: _RANK[s])
+    return {"projects": waiting, "worst_days": worst, "broken": left[:5], "broken_now": broken_now,
+            "status": status}

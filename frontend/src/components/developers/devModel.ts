@@ -4,7 +4,7 @@
  * (__tests__/devModel.test.ts). Игровой части (очки, серии, лига) нет —
  * владелец: «больше официальный рабочий».
  */
-import type { Developer, DeveloperDay, DeveloperDiscipline, DeveloperProject, DisciplineStatus } from "@/services/api/projects";
+import type { Developer, DeveloperDay, DeveloperDeploys, DeveloperDiscipline, DeveloperProject, DisciplineStatus } from "@/services/api/projects";
 import { pluralRu } from "@/utils/plural";
 
 export const PERIODS = [7, 30, 90] as const;
@@ -64,9 +64,14 @@ export function dayTitle(d: DeveloperDay): string {
 }
 
 /** «только что», «3 часа назад», «вчера», «3 дня назад», «2 недели назад», «давно». */
+/** Время с сервера — UTC; без пояса в строке тоже считаем UTC. */
+export function parseUtc(iso: string): Date {
+  return new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(iso) ? iso : `${iso}Z`);
+}
+
 export function agoLabel(iso: string | null, now: Date = new Date()): string {
   if (!iso) return "ни разу";
-  const at = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(iso) ? iso : `${iso}Z`);
+  const at = parseUtc(iso);
   const days = Math.floor((startOfDay(now).getTime() - startOfDay(at).getTime()) / 86_400_000);
   if (days <= 0) {
     const hours = Math.floor((now.getTime() - at.getTime()) / 3_600_000);
@@ -92,12 +97,45 @@ export function projectProgress(p: DeveloperProject): number {
   return total ? Math.round((p.tasks_done / total) * 100) : 0;
 }
 
-/** Статус деплоя Saturn (Coolify): finished, failed, in_progress, queued, cancelled-by-user. */
-export function deployState(status: string | null): "ok" | "failed" | "running" | "other" {
-  if (status === "finished" || status === "success") return "ok";
-  if (status === "failed" || status === "error") return "failed";
-  if (status === "in_progress" || status === "queued") return "running";
-  return "other";
+/** «5 ч», «2 дня» — сколько длится состояние (сломана сборка, код ждёт). */
+export function durationLabel(fromIso: string | null | undefined, now: Date = new Date()): string {
+  if (!fromIso) return "";
+  const at = parseUtc(fromIso);
+  const hours = Math.max(0, Math.floor((now.getTime() - at.getTime()) / 3_600_000));
+  if (hours < 1) return "меньше часа";
+  if (hours < 24) return `${hours} ч`;
+  const d = Math.floor(hours / 24);
+  return `${d} ${pluralRu(d, "день", "дня", "дней")}`;
+}
+
+export type ShipTone = "green" | "orange" | "red" | "blue" | "muted";
+
+/** Строка проекта «код → прод»: дошёл ли код до прода (Saturn + GitHub). */
+export function shipLine(d: DeveloperDeploys, now: Date = new Date()): { tone: ShipTone; text: string; hint?: string } {
+  if (d.unavailable) return { tone: "muted", text: "Saturn не ответил — деплои не загрузились" };
+  const how =
+    d.trigger === "manual" ? (d.by ? `вручную — ${d.by}` : "вручную")
+      : d.trigger === "api" ? (d.by ? `по API — ${d.by}` : "по API")
+        : d.trigger === "webhook" ? "сам по пушу" : "";
+  const hint = [d.message ? `Последний деплой: ${d.message}` : "", how ? `Запущен ${how}` : ""].filter(Boolean).join(". ") || undefined;
+  switch (d.state) {
+    case "broken":
+      return { tone: "red", text: `сборка сломана · ${durationLabel(d.since, now)}`, hint };
+    case "waiting":
+      return {
+        // Меньше суток — обычное дело для ручного деплоя, не повод красить.
+        tone: d.since && now.getTime() - parseUtc(d.since).getTime() < 86_400_000
+          ? "muted" : "orange",
+        text: `код ждёт выкатки · ${durationLabel(d.since, now)}`,
+        hint: "В основной ветке есть коммиты новее выкаченного — деплой не нажали или автодеплой не сработал",
+      };
+    case "running":
+      return { tone: "blue", text: "идёт деплой", hint };
+    case "ok":
+      return { tone: "green", text: `выкачено · ${agoLabel(d.last_ok_at ?? null, now)}${how && d.trigger !== "webhook" ? `, ${how}` : ""}`, hint };
+    default:
+      return { tone: "muted", text: "деплоев ещё не было" };
+  }
 }
 
 export const ROLE_LABEL: Record<string, string> = {
@@ -222,16 +260,29 @@ export function disciplineItems(d: DeveloperDiscipline, githubConnected: boolean
       key: "deploy",
       title: "Выкатка",
       status: dep.status,
-      value:
-        dep.status === "none"
-          ? !d.code_known ? noCode : "нет данных о деплоях проектов"
-          : dep.worst_days <= 2 && dep.projects.every((p) => p.waiting_days <= 2)
-            ? dep.projects.some((p) => p.commits) ? "код выкатывается вовремя" : "всё выкачено"
-            : `код ждёт выкатки ${days(dep.worst_days)} · ${dep.projects[0].name}`,
-      hint: "Код в основной ветке, а успешного деплоя Saturn после него ещё не было",
+      value: deployValue(dep, d.code_known, noCode),
+      hint: [
+        dep.broken.length && dep.projects.length && dep.worst_days > 2
+          ? `Ещё код ждёт выкатки ${days(dep.worst_days)} · ${dep.projects[0].name}`
+          : "",
+        "Сломанная сборка — деплой упал на коммите человека и не чинился дольше суток (сломал и починил — не замечание). " +
+          "Ждёт выкатки — код в основной ветке, а успешного деплоя после него нет",
+      ].filter(Boolean).join(". "),
     },
   ];
 }
+
+function deployValue(dep: DeveloperDiscipline["deploy"], codeKnown: boolean, noCode: string): string {
+  if (dep.status === "none") return !codeKnown ? noCode : "нет данных о деплоях проектов";
+  const b = dep.broken[0];
+  if (dep.broken_now && b?.open) return `сборка сломана уже ${hoursLabel(b.hours)} · ${b.name}`;
+  if (dep.broken.length > 1) return `${dep.broken.length} раза сборка висела сломанной дольше суток`;
+  if (b) return `сломанная сборка висела ${hoursLabel(b.hours)} · ${b.name}`;
+  if (dep.worst_days > 2) return `код ждёт выкатки ${days(dep.worst_days)} · ${dep.projects[0].name}`;
+  return "всё выкачено вовремя";
+}
+
+const hoursLabel = (h: number) => (h < 48 ? `${Math.round(h)} ч` : days(Math.floor(h / 24)));
 
 /** Сколько признаков требуют внимания (жёлтые и красные). */
 export function disciplineIssues(items: DisciplineItem[]): number {

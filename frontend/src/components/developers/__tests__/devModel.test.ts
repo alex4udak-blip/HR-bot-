@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Developer } from "@/services/api/projects";
-import { agoLabel, dayTitle, dayWeight, deployState, disciplineIssues, disciplineItems, identityLabel, heatCells, heatLevel, matchesSearch, parsePeriod, projectProgress } from "../devModel";
+import { agoLabel, dayTitle, dayWeight, disciplineIssues, durationLabel, disciplineItems, identityLabel, heatCells, heatLevel, matchesSearch, parsePeriod, projectProgress, shipLine } from "../devModel";
 
 const dev = (p: Partial<Developer>): Developer =>
   ({
@@ -70,12 +70,19 @@ describe("devModel", () => {
     expect(projectProgress({ tasks_done: 0, tasks_open: 0 } as Developer["projects"][number])).toBe(0);
   });
 
-  it("деплой: идёт или в очереди — не ошибка", () => {
-    expect(deployState("finished")).toBe("ok");
-    expect(deployState("failed")).toBe("failed");
-    expect(deployState("in_progress")).toBe("running");
-    expect(deployState("queued")).toBe("running");
-    expect(deployState("cancelled-by-user")).toBe("other");
+  it("проект: итог «код → прод», а не число деплоев", () => {
+    const now = new Date("2026-12-03T12:00:00Z");
+    expect(shipLine({ state: "broken", since: "2026-12-03T07:00:00Z", message: "fix" }, now))
+      .toMatchObject({ tone: "red", text: "сборка сломана · 5 ч" });
+    expect(shipLine({ state: "waiting", since: "2026-12-01T10:00:00Z" }, now))
+      .toMatchObject({ tone: "orange", text: "код ждёт выкатки · 2 дня" });
+    expect(shipLine({ state: "waiting", since: "2026-12-03T09:00:00Z" }, now).tone).toBe("muted");   // 3 ч — норма
+    expect(shipLine({ state: "running" }, now).tone).toBe("blue");
+    expect(shipLine({ state: "ok", last_ok_at: "2026-12-02T12:00:00Z", trigger: "manual", by: "Пётр" }, now).text)
+      .toBe("выкачено · вчера, вручную — Пётр");
+    expect(shipLine({ state: "ok", last_ok_at: "2026-12-02T12:00:00Z", trigger: "webhook" }, now).text).toBe("выкачено · вчера");
+    expect(shipLine({ state: "none", unavailable: true }, now).text).toMatch(/не ответил/);
+    expect(durationLabel("2026-12-03T11:40:00Z", now)).toBe("меньше часа");
   });
 
   it("код в дне — факт, а не количество: 60 коммитов не ярче одного", () => {
@@ -93,7 +100,10 @@ describe("devModel", () => {
       examples: [{ id: 1, title: "Логин", project_id: 1, project_name: "Enceladus", key: "ENC-12", completed_at: "2026-11-10T10:00:00" }],
     },
     hours: { commits: 40, night: 8, weekend: 2, status: "warn" as const },
-    deploy: { projects: [{ project_id: 1, name: "Enceladus", commits: 3, waiting_days: 6 }], worst_days: 6, status: "warn" as const },
+    deploy: {
+      projects: [{ project_id: 1, name: "Enceladus", commits: 3, waiting_days: 6 }], worst_days: 6,
+      broken: [], broken_now: false, status: "warn" as const,
+    },
   };
 
   it("дисциплина: признаки словами и число замечаний", () => {
@@ -109,6 +119,18 @@ describe("devModel", () => {
     expect(disciplineIssues(items)).toBe(5);
   });
 
+  it("выкатка: сломанная сборка важнее ожидания", () => {
+    const left = { project_id: 1, name: "Enceladus", hours: 30, open: false, start: "2026-11-20T10:00:00" };
+    const item = (deploy: Partial<typeof discipline.deploy>) =>
+      disciplineItems({ ...discipline, deploy: { ...discipline.deploy, ...deploy } }, true).find((i) => i.key === "deploy")!;
+    expect(item({ broken: [left] }).value).toBe("сломанная сборка висела 30 ч · Enceladus");
+    expect(item({ broken: [left] }).hint).toContain("Ещё код ждёт выкатки 6 дней");
+    expect(item({ broken: [{ ...left, open: true, hours: 75 }], broken_now: true }).value)
+      .toBe("сборка сломана уже 3 дня · Enceladus");
+    expect(item({ broken: [left, left] }).value).toBe("2 раза сборка висела сломанной дольше суток");
+    expect(item({ projects: [], worst_days: 0, status: "good" }).value).toBe("всё выкачено вовремя");
+  });
+
   it("дисциплина без GitHub — «не подключён», а не зелёный ноль", () => {
     const none = { status: "none" as const };
     const items = disciplineItems({
@@ -116,7 +138,7 @@ describe("devModel", () => {
       code_known: false,
       tasks_code: { ...discipline.tasks_code, ...none, checked: 0, without_code: 0, examples: [] },
       hours: { commits: 0, night: 0, weekend: 0, ...none },
-      deploy: { projects: [], worst_days: 0, ...none },
+      deploy: { projects: [], worst_days: 0, broken: [], broken_now: false, ...none },
     }, false);
     const by = Object.fromEntries(items.map((i) => [i.key, i]));
     expect(by.tasks_code.value).toBe("GitHub не подключён");

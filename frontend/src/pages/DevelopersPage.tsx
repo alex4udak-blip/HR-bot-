@@ -59,14 +59,21 @@ export default function DevelopersPage() {
 
   const totals = useMemo(() => {
     const all = data?.developers || [];
-    const deploys = new Map<number, number>();
-    for (const d of all) for (const p of d.projects) if (p.deploys) deploys.set(p.project_id, p.deploys.count);
+    // Проекты по итогу «код → прод» (каждый проект один раз, хоть в нём и несколько человек).
+    const ship = new Map<number, string>();
+    for (const d of all) for (const p of d.projects) {
+      if (p.deploys && !p.deploys.unavailable && p.deploys.state !== "none") ship.set(p.project_id, p.deploys.state);
+    }
+    const states = [...ship.values()];
     return {
       active: all.filter((d) => d.active).length,
       all: all.length,
       tasks: all.reduce((s, d) => s + d.totals.tasks_done, 0),
       messages: all.reduce((s, d) => s + d.totals.messages, 0),
-      deploys: [...deploys.values()].reduce((s, n) => s + n, 0),
+      shipped: states.filter((x) => x === "ok" || x === "running").length,
+      shipTotal: states.length,
+      broken: states.filter((x) => x === "broken").length,
+      waiting: states.filter((x) => x === "waiting").length,
     };
   }, [data]);
 
@@ -90,7 +97,7 @@ export default function DevelopersPage() {
           <div style={{ flex: "1 1 320px" }}>
             <h1 className="duo-h1">Разработчики</h1>
             <p className="duo-sub" style={{ margin: "6px 0 0" }}>
-              Проекты и активность: задачи, сообщения в рабочих чатах, вечерние отчёты, деплои
+              Проекты и активность: задачи, сообщения в рабочих чатах, вечерние отчёты, выкатка
             </p>
           </div>
           <DuoSeg<Period>
@@ -135,8 +142,17 @@ export default function DevelopersPage() {
               <DuoTile index={2} tone="purple" icon={<MessageCircle size={22} />} value={data ? totals.messages : "—"}
                 label="сообщений в рабочих чатах" />
               {saturn || !data ? (
-                <DuoTile index={3} tone="orange" icon={<Rocket size={22} />} value={data ? totals.deploys : "—"}
-                  label={`${pluralRu(totals.deploys, "деплой", "деплоя", "деплоев")} в Saturn`} />
+                <DuoTile index={3} tone="orange" icon={<Rocket size={22} />}
+                  value={data ? (
+                    <>
+                      <DuoCount value={totals.shipped} />
+                      <span style={{ color: "var(--duo-faint)", fontWeight: 500 }}> / {totals.shipTotal}</span>
+                    </>
+                  ) : "—"}
+                  label={["проектов выкачено",
+                    totals.broken ? `сборка сломана: ${totals.broken}` : "",
+                    totals.waiting ? `ждут выкатки: ${totals.waiting}` : ""].filter(Boolean).join(" · ")}
+                  hint="Дошёл ли код до прода: последний деплой в Saturn успешный и в основной ветке нет невыкаченных коммитов" />
               ) : (
                 <DuoTile index={3} tone="orange" icon={<Rocket size={22} />} value="—" label="Saturn не подключён"
                   hint="Деплои считаются по проектам, связанным с Saturn (страница Saturn)" />
@@ -196,8 +212,9 @@ export default function DevelopersPage() {
                 <span>
                   Откуда данные: разработчик — участник проекта с ролью «Разработчик»; задачи — где он исполнитель;
                   сообщения — во всех рабочих чатах, где есть бот, по привязанному Telegram или нику («в чатах
-                  проектов» — чаты, привязанные к проекту командой /chatproject); вечерние отчёты — по тегу; деплои —
-                  из Saturn, по проекту целиком (кто нажал, Saturn не знает); код — коммиты основной ветки GitHub, только
+                  проектов» — чаты, привязанные к проекту командой /chatproject); вечерние отчёты — по тегу; выкатка —
+                  итог из Saturn, сверенный с GitHub: дошёл ли код основной ветки до прода и не висит ли сборка
+                  сломанной (сломанную записываем на автора коммита); код — коммиты основной ветки GitHub, только
                   когда и чьи (число коммитов не показатель). Активен — было дело за последние{" "}
                   {data.active_window_days} дней. День считается по Москве.
                 </span>
