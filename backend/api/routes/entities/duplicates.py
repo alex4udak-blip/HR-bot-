@@ -295,6 +295,8 @@ async def merge_shadow_duplicate(
     from ...services.similarity import similarity_service, MergeIdentityConflict
     from .common import broadcast_entity_updated, broadcast_entity_deleted
 
+    from ...services.merge_survivor import merge_survivor, merged_ids
+
     current_user = await db.merge(current_user)
     org = await get_user_org(current_user, db)
     if not org:
@@ -305,6 +307,22 @@ async def merge_shadow_duplicate(
     )
     target_entity = target_result.scalar_one_or_none()
     if not target_entity:
+        # Пару уже объединили — в ДРУГОЙ вкладке или с другой стороны: эта
+        # анкета влита в ту, с которой её сравнивают. Повторное «Объединить» —
+        # не ошибка, а то же самое действие (Влада, 03.12.2026: 404 → «Не
+        # удалось объединить профили», хотя всё уже было слито).
+        survivor = await merge_survivor(db, org.id, entity_id)
+        if survivor is not None and survivor.id == request.duplicate_id and await check_entity_access(
+            survivor, current_user, org.id, db, required_level=None,
+        ):
+            logger.info(f"MERGE_ALREADY: {entity_id} уже влита в {survivor.id}, user={current_user.id}")
+            return {
+                "success": True,
+                "merged_entity_id": survivor.id,
+                "deleted_entity_id": entity_id,
+                "next_duplicate_id": None,
+                "already_merged": True,
+            }
         raise HTTPException(404, "Candidate not found")
 
     has_access = await check_entity_access(target_entity, current_user, org.id, db, required_level=None)
@@ -316,6 +334,16 @@ async def merge_shadow_duplicate(
     )
     source_entity = source_result.scalar_one_or_none()
     if not source_entity:
+        # Дубль уже влит в эту же карточку (двойной клик, вторая вкладка) — тоже успех.
+        if request.duplicate_id in merged_ids(target_entity.extra_data):
+            logger.info(f"MERGE_ALREADY: {request.duplicate_id} уже влита в {entity_id}, user={current_user.id}")
+            return {
+                "success": True,
+                "merged_entity_id": entity_id,
+                "deleted_entity_id": request.duplicate_id,
+                "next_duplicate_id": None,
+                "already_merged": True,
+            }
         # Дубль может быть и активным, и архивным — объединяем в survivor (target),
         # is_archived survivor не меняется.
         raise HTTPException(404, "Duplicate not found")
@@ -922,3 +950,32 @@ async def check_duplicate_before_create(
         source_url=data.get("source_url") or None,
     )
     return await check_duplicate(req, db=db, current_user=current_user)
+
+
+@router.get("/{entity_id}/merged-into")
+async def entity_merged_into(
+    entity_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Куда влили удалённую анкету (04.12.2026). Открытая во вкладке карточка
+    получила 404 — фронт спрашивает здесь и открывает выжившего вместо того,
+    чтобы показывать удалённую по старому списку. Выживший, которого человеку
+    видеть нельзя (скоуп), не называем — как будто следа нет."""
+    from ...services.merge_survivor import merge_survivor
+
+    current_user = await db.merge(current_user)
+    org = await get_user_org(current_user, db)
+    if not org:
+        raise HTTPException(403, "No organization access")
+    alive = (await db.execute(
+        select(Entity.id).where(Entity.id == entity_id, Entity.org_id == org.id)
+    )).scalar_one_or_none()
+    if alive is not None:
+        return {"entity_id": None, "name": None, "alive": True}
+    survivor = await merge_survivor(db, org.id, entity_id)
+    if survivor is None or not await check_entity_access(
+        survivor, current_user, org.id, db, required_level=None,
+    ):
+        return {"entity_id": None, "name": None, "alive": False}
+    return {"entity_id": survivor.id, "name": survivor.name, "alive": False}

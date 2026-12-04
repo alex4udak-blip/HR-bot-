@@ -478,10 +478,24 @@ export interface TextTwinMeta {
 export const mergeShadowDuplicate = async (
   entityId: number,
   duplicateId: number
-): Promise<{ success: boolean; merged_entity_id: number; deleted_entity_id: number }> => {
+): Promise<{
+  success: boolean; merged_entity_id: number; deleted_entity_id: number; already_merged?: boolean;
+}> => {
   const { data } = await debouncedMutation<{
-    success: boolean; merged_entity_id: number; deleted_entity_id: number;
+    success: boolean; merged_entity_id: number; deleted_entity_id: number; already_merged?: boolean;
   }>('post', `/entities/${entityId}/merge-shadow`, { duplicate_id: duplicateId });
+  return data;
+};
+
+/**
+ * Куда влили удалённую анкету (04.12.2026): карточка открыта во вкладке, а
+ * сервер отвечает 404 — её объединили где-то ещё. entity_id = выживший
+ * (null — следа нет или его не видно), alive = анкета на самом деле жива.
+ */
+export const getMergedInto = async (
+  entityId: number,
+): Promise<{ entity_id: number | null; name: string | null; alive: boolean }> => {
+  const { data } = await api.get(`/entities/${entityId}/merged-into`);
   return data;
 };
 

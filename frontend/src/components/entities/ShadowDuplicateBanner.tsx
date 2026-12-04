@@ -272,8 +272,10 @@ export default function ShadowDuplicateBanner({ card, status, onResolved, reject
     if (targetId == null || decisions[targetId]) return;
     setBusy(true);
     try {
-      await mergeShadowDuplicate(card.id, targetId);
-      toast.success("Анкета объединена с новым кандидатом");
+      const res = await mergeShadowDuplicate(card.id, targetId);
+      // Пару уже слили (в другой вкладке) — сервер отвечает успехом с пометкой;
+      // страница сама откроет выжившую карточку, если открыта влитая.
+      toast.success(res?.already_merged ? "Эти анкеты уже объединены" : "Анкета объединена с новым кандидатом");
       afterDecision(targetId, "merged");
     } catch (err) {
       const detail = (err as { response?: { status?: number; data?: { detail?: string } } })?.response;

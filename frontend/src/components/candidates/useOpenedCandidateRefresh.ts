@@ -11,11 +11,15 @@ export function useOpenedCandidateRefresh(
   setSelectedCard: Dispatch<SetStateAction<KanbanCard | null>>,
   setSelectedStatus: (status: string) => void,
   observer: boolean,
+  onGone?: (entityId: number) => void,
 ) {
   const detectTriedRef = useRef<number | null>(null);
   // id карточки, которой флаг дубля поставил локальный детект (а не сервер в
   // списке) — только такой флаг переживает рефетч профиля, см. ниже.
   const detectSetFlagRef = useRef<number | null>(null);
+  // Свежий обработчик «кандидата больше нет» без перезапуска эффектов.
+  const goneRef = useRef(onGone);
+  goneRef.current = onGone;
 
   // Живой детект дубля. Если флаг ещё не стоит — спрашиваем бэкенд: ловит уже
   // существующих дублей (импорт/другой источник), созданных до появления
@@ -110,10 +114,38 @@ export function useOpenedCandidateRefresh(
         } as KanbanCard;
       });
       if (typeof e.status === "string" && e.status) setSelectedStatus(e.status);
-    }).catch(() => {});
+    }).catch((err) => {
+      // Кандидата больше нет (объединили в другой вкладке, удалили) — карточка
+      // показывала бы его по старому списку, а сервер отвечал бы 404 на всё
+      // (Влада, 03.12.2026: «не могу объединить», «резюме не подгружает»).
+      const status = (err as { response?: { status?: number } })?.response?.status;
+      if (!cancelled && status === 404) goneRef.current?.(id);
+    });
     return () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedCard?.id]);
+
+  // Вернулись на вкладку — открытый кандидат ещё есть? Карточку открыли ДО
+  // того, как её влили в другую в соседней вкладке (так было у Влады), и
+  // проверка при открытии уже прошла. Смотрим только «есть / нет»: правки
+  // профиля на возвращении не перетираем.
+  useEffect(() => {
+    const id = selectedCard?.id;
+    if (!id) return;
+    let cancelled = false;
+    const check = () => {
+      if (document.visibilityState !== "visible") return;
+      getEntity(id).catch((err) => {
+        const status = (err as { response?: { status?: number } })?.response?.status;
+        if (!cancelled && status === 404) goneRef.current?.(id);
+      });
+    };
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", check);
+    };
   }, [selectedCard?.id]);
 }

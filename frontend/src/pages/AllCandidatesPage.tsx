@@ -22,7 +22,8 @@ import { calculateAge } from "@/utils/date";
 
 import { getCandidateIds } from "@/services/api/candidates";
 import type { KanbanCard } from "@/services/api/candidates";
-import { getEntity } from "@/services/api/entities";
+import { getEntity, getMergedInto } from "@/services/api/entities";
+import toast from "react-hot-toast";
 
 import AddToVacancyModal from "@/components/entities/AddToVacancyModal";
 import ParserModal from "@/components/parser/ParserModal";
@@ -395,8 +396,48 @@ export default function AllCandidatesPage() {
     setDetailTab("resume");
     mobile.showCard();
   };
+  // Открытого кандидата больше нет на сервере (404): его влили в другую
+  // карточку в соседней вкладке или удалили. Убираем из списка и, если это
+  // слияние, открываем выжившего — иначе справа висела удалённая анкета, а
+  // «Объединить» и резюме отвечали ошибкой (Влада, 03.12.2026, Днепровский).
+  const goneHandledRef = useRef<number | null>(null);
+  const handleCardGone = useCallback(async (goneId: number) => {
+    if (goneHandledRef.current === goneId) return;
+    goneHandledRef.current = goneId;
+    let where: { entity_id: number | null; name: string | null; alive: boolean } | null = null;
+    try {
+      where = await getMergedInto(goneId);
+    } catch {
+      /* не узнали — просто закрываем */
+    }
+    if (where?.alive) {
+      goneHandledRef.current = null;
+      return;
+    }
+    setBoard((prev) =>
+      prev && {
+        ...prev,
+        columns: prev.columns.map((col) =>
+          col.cards.some((c) => c.id === goneId)
+            ? { ...col, cards: col.cards.filter((c) => c.id !== goneId), count: Math.max(0, col.count - 1) }
+            : col,
+        ),
+      },
+    );
+    if (where?.entity_id) {
+      toast.success(`Эту анкету уже объединили с карточкой «${where.name}». Открыли её`);
+      openCandidateCard(where.entity_id);
+    } else {
+      toast("Этого кандидата уже нет в базе: его удалили или объединили с другой карточкой");
+      setSelectedCard((prev) => (prev && prev.id === goneId ? null : prev));
+      clearCandidateDeepLink();
+    }
+    fetchBoard();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openCandidateCard, fetchBoard]);
+
   // Открыли карточку — проверить дубль и подтянуть свежие данные кандидата.
-  useOpenedCandidateRefresh(selectedCard, setSelectedCard, setSelectedStatus, observer);
+  useOpenedCandidateRefresh(selectedCard, setSelectedCard, setSelectedStatus, observer, handleCardGone);
 
   // Переставить карточку в колонку нового статуса — ТОЛЬКО на экране. Сам
   // перевод уже сделан на сервере (карточка зовёт PUT заявки или перевод вне
@@ -668,7 +709,13 @@ export default function AllCandidatesPage() {
                             : prev,
                         );
                         if (e.status) setSelectedStatus(e.status as string);
-                      } catch {
+                      } catch (err) {
+                        // Открытая анкета сама оказалась влитой (объединили с
+                        // её стороны, а пару уже слили в другой вкладке).
+                        if ((err as { response?: { status?: number } })?.response?.status === 404) {
+                          handleCardGone(id);
+                          return;
+                        }
                         /* профиль всё равно перечитается ремоунтом ниже */
                       }
                     }
