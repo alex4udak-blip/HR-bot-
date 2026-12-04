@@ -21,6 +21,26 @@ logger = logging.getLogger("hr-analyzer.magic-button")
 
 router = APIRouter()
 
+# 04.12.2026: HR переехал на staffwise.club (своя база и вход), а у рекрутёров
+# в Chrome осталось и старое расширение с тем же названием «Enceladus Magic
+# Button» — оно входит в Энцеладус (enceladus-7oylzk.saturn.ac / enceladus.site)
+# и добавляет кандидатов СЮДА, в Staffwise они не попадают (Влада, 03.12.2026:
+# Днепровский дважды ушёл в Энцеладус, хотя уже был в Staffwise). Старые попапы
+# не обновляются сами, поэтому закрываем запись на сервере: «Добавить» отвечает
+# 410, и попап любой версии показывает этот текст у кнопки (берёт `detail`).
+# Проверка дублей (только чтение) остаётся. Включить запись обратно —
+# переменная MAGIC_BUTTON_WRITES=1 у бэкенда.
+MOVED_TO_STAFFWISE = (
+    "Это старое расширение Энцеладуса, кандидаты из него в Staffwise не попадают. "
+    "Удалите его в chrome://extensions и поставьте новое со страницы "
+    "staffwise.club/extension"
+)
+
+
+def _writes_closed() -> bool:
+    import os
+    return os.getenv("MAGIC_BUTTON_WRITES", "").strip().lower() not in ("1", "true", "on", "yes")
+
 
 def _drop_service_email(value: Optional[str]) -> Optional[str]:
     """Служебный ящик сайта (support@rabota.by и т.п.) — не почта кандидата.
@@ -265,6 +285,12 @@ async def magic_button_parse(
 ):
     """Process a resume parsed by the Chrome extension."""
     import traceback
+    if _writes_closed():
+        logger.warning(
+            f"MAGIC_BUTTON_MOVED: старое расширение пыталось добавить кандидата "
+            f"user={current_user.id} ({current_user.name}) source={data.source_url!r}"
+        )
+        raise HTTPException(410, detail=MOVED_TO_STAFFWISE)
     try:
         return await _do_magic_parse(data, db, current_user, background_tasks, request)
     except HTTPException:

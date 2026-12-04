@@ -23,6 +23,13 @@ def _h(u):
 
 
 @pytest.fixture(autouse=True)
+def writes_open(monkeypatch):
+    # С 04.12.2026 запись из расширения в Энцеладус закрыта (HR на staffwise),
+    # тесты ниже проверяют сам путь добавления — открываем его переменной.
+    monkeypatch.setenv("MAGIC_BUTTON_WRITES", "1")
+
+
+@pytest.fixture(autouse=True)
 def no_background(monkeypatch):
     # Фон после ответа (фото с hh, ИИ-профиль) открывает свои соединения и ходит
     # в сеть — в тестах не нужен.
@@ -144,3 +151,19 @@ async def test_extension_version(client, admin_user):
     r = await client.get("/api/extension/version", headers=_h(admin_user))
     assert r.status_code == 200
     assert r.json()["version"].count(".") == 2
+
+
+@pytest.mark.asyncio
+async def test_parse_closed_moved_to_staffwise(client, db_session, admin_user, funnel, monkeypatch):
+    """Старое расширение Энцеладуса больше не пишет в эту базу: «Добавить» —
+    410 с текстом, который попап покажет у кнопки, и кандидат не создаётся."""
+    monkeypatch.delenv("MAGIC_BUTTON_WRITES", raising=False)
+    before = len((await db_session.execute(select(Entity.id))).scalars().all())
+    r = await client.post("/api/magic-button/parse", headers=_h(admin_user), json=_payload(vacancy_id=funnel))
+    assert r.status_code == 410
+    assert "staffwise.club/extension" in r.json()["detail"]
+    after = len((await db_session.execute(select(Entity.id))).scalars().all())
+    assert after == before
+    # Проверка дублей (чтение) по-прежнему отвечает.
+    r = await client.post("/api/magic-button/check-duplicate", headers=_h(admin_user), json=_payload())
+    assert r.status_code == 200
