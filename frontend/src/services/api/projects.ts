@@ -754,7 +754,7 @@ export type DisciplineStatus = 'good' | 'warn' | 'bad' | 'none';
 export interface DeveloperDiscipline {
   /** Код человека нам виден: есть привязка GitHub или совпала почта. */
   code_known: boolean;
-  rhythm: { workdays: number; active: number; longest_gap: number; status: DisciplineStatus };
+  rhythm: { workdays: number; active: number; longest_gap: number; status: DisciplineStatus; code_known?: boolean };
   reports: {
     work_without_report: string[];
     /** null — код не виден, «отчёт без дела» не посчитать честно. */

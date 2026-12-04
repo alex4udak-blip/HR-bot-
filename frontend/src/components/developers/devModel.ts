@@ -188,6 +188,8 @@ export const STATUS_TONE: Record<DisciplineStatus, "green" | "orange" | "red" | 
 };
 
 const days = (n: number) => `${n} ${pluralRu(n, "день", "дня", "дней")}`;
+// После «из» — родительный: «из 1 дня», «из 4 дней» (было «0 из 4 дня»).
+const ofDays = (n: number) => `${n} ${pluralRu(n, "дня", "дней", "дней")}`;
 const shortDay = (iso: string) =>
   new Date(`${iso.slice(0, 10)}T00:00:00`).toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
 const listDays = (list: string[]) => list.slice(0, 5).map(shortDay).join(", ") + (list.length > 5 ? "…" : "");
@@ -215,12 +217,21 @@ export function disciplineItems(d: DeveloperDiscipline, githubConnected: boolean
       key: "rhythm",
       title: "Ритм",
       status: r.status,
-      value: r.workdays ? `работал ${r.active} из ${days(r.workdays)}` : "рабочих дней ещё не было",
-      hint: r.workdays
-        ? r.longest_gap
-          ? `Самая длинная пауза — ${r.longest_gap} ${pluralRu(r.longest_gap, "рабочий день", "рабочих дня", "рабочих дней")} подряд`
-          : "Без пауз"
-        : undefined,
+      // Код не виден — пустой день значит «не писал в чат и не закрывал задач», а
+      // не «не работал» (владелец, 04.12.2026: «я знаю, что он работает, а
+      // показывает, что нет»). Говорим прямо, что посчитано без кода.
+      value: !r.workdays
+        ? "рабочих дней ещё не было"
+        : r.code_known === false
+          ? `без кода — дело в чатах и задачах ${r.active} из ${ofDays(r.workdays)}`
+          : `работал ${r.active} из ${ofDays(r.workdays)}`,
+      hint: !r.workdays
+        ? undefined
+        : r.code_known === false
+          ? `Коммиты не видны (${noCode}) — дни, когда он только писал код, здесь пустые`
+          : r.longest_gap
+            ? `Самая длинная пауза — ${r.longest_gap} ${pluralRu(r.longest_gap, "рабочий день", "рабочих дня", "рабочих дней")} подряд`
+            : "Без пауз",
     },
     {
       key: "reports",

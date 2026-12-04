@@ -560,7 +560,7 @@ def _discipline(uid, a: act.Activity, start: date, start_dt: datetime, today: da
 
     msk = [t + DAY_SHIFT for t in git["commit_times"].get(uid, []) if t >= start_dt]
     return {
-        "rhythm": act.rhythm(active, start, today),
+        "rhythm": act.rhythm(active, start, today, code_known),
         "reports": act.reports_vs_work(report_days, worked, start, today, code_known),
         "tasks_code": act.tasks_vs_code(tasks_rows, user_commits, linked),
         "hours": act.work_hours(msk) if code_known else {"commits": 0, "night": 0, "weekend": 0, "status": "none"},

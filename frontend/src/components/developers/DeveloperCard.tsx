@@ -104,6 +104,7 @@ export function DeveloperCard({ dev, saturnConnected, index, github }: {
 }) {
   const [showChats, setShowChats] = useState(false);
   const discipline = dev.discipline ? disciplineItems(dev.discipline, github.connected) : null;
+  const codeHidden = !!dev.discipline && !dev.discipline.code_known;
   const cells = heatCells(dev.daily);
   const t = dev.totals;
   return (
@@ -155,7 +156,9 @@ export function DeveloperCard({ dev, saturnConnected, index, github }: {
       <div style={{ marginTop: 18 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 8 }}>
           <span className="duo-label">Активность по дням</span>
-          <span style={{ fontSize: 12, color: "var(--duo-faint)" }}>
+          <span style={{ fontSize: 12, color: "var(--duo-faint)" }}
+            title={codeHidden ? "Коммиты не видны: здесь только задачи, сообщения и отчёты" : undefined}>
+            {codeHidden ? "без кода · " : ""}
             {t.active_days} из {dev.daily.length} {pluralRu(dev.daily.length, "дня", "дней", "дней")}
           </span>
         </div>

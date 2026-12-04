@@ -119,6 +119,15 @@ describe("devModel", () => {
     expect(disciplineIssues(items)).toBe(5);
   });
 
+  it("без видимого кода «Ритм» не выдаёт пустые дни за прогул", () => {
+    const items = disciplineItems({ ...discipline, code_known: false,
+      rhythm: { workdays: 4, active: 0, longest_gap: 4, status: "none", code_known: false } }, false);
+    const r = items.find((i) => i.key === "rhythm")!;
+    expect(r.status).toBe("none");
+    expect(r.value).toBe("без кода — дело в чатах и задачах 0 из 4 дней");
+    expect(r.hint).toContain("GitHub не подключён");
+  });
+
   it("выкатка: сломанная сборка важнее ожидания", () => {
     const left = { project_id: 1, name: "Enceladus", hours: 30, open: false, start: "2026-11-20T10:00:00" };
     const item = (deploy: Partial<typeof discipline.deploy>) =>

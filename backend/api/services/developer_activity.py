@@ -112,8 +112,15 @@ def _counted_workdays(start: date, today: date, active: set[date]) -> list[date]
     return out
 
 
-def rhythm(active: set[date], start: date, today: date) -> dict:
-    """Ритм: в сколько рабочих дней было дело и самая длинная пауза (в рабочих днях)."""
+def rhythm(active: set[date], start: date, today: date, code_known: bool = True) -> dict:
+    """Ритм: в сколько рабочих дней было дело и самая длинная пауза (в рабочих днях).
+
+    Код человека не виден (GitHub не подключён или не привязан) — пустой день
+    значит «не писал в чат и не закрывал задач», а не «не работал»: разработчик,
+    который весь день коммитит, выглядел прогульщиком (владелец, 04.12.2026: «я
+    знаю, что он работает, а показывает, что нет»). Поэтому без кода ритм
+    замечанием не бывает — только «хорошо», когда и без кода видно дело.
+    """
     days = _counted_workdays(start, today, active)
     hit = sum(1 for d in days if d in active)
     gap = longest = 0
@@ -121,10 +128,13 @@ def rhythm(active: set[date], start: date, today: date) -> dict:
         gap = 0 if d in active else gap + 1
         longest = max(longest, gap)
     if not days:
-        return {"workdays": 0, "active": 0, "longest_gap": 0, "status": "none"}
+        return {"workdays": 0, "active": 0, "longest_gap": 0, "status": "none", "code_known": code_known}
     miss_share = 1 - hit / len(days)
     status = max(_status(miss_share, 0.2, 0.5), _status(longest, 2, 4), key=_RANK.get)
-    return {"workdays": len(days), "active": hit, "longest_gap": longest, "status": status}
+    if not code_known and status != "good":
+        status = "none"
+    return {"workdays": len(days), "active": hit, "longest_gap": longest, "status": status,
+            "code_known": code_known}
 
 
 _RANK = {"none": 0, "good": 1, "warn": 2, "bad": 3}

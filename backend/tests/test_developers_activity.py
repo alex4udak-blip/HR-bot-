@@ -236,6 +236,15 @@ def test_rhythm_counts_workdays_and_longest_gap():
     assert r["status"] == "bad"
 
 
+def test_rhythm_without_visible_code_is_not_a_remark():
+    """Код не виден — пустой день не значит «не работал» (владелец, 04.12.2026)."""
+    start, today = date(2026, 11, 30), date(2026, 12, 4)
+    r = act.rhythm(set(), start, today, code_known=False)
+    assert (r["workdays"], r["active"], r["status"], r["code_known"]) == (4, 0, "none", False)
+    every_day = {date(2026, 11, 30), date(2026, 12, 1), date(2026, 12, 2), date(2026, 12, 3)}
+    assert act.rhythm(every_day, start, today, code_known=False)["status"] == "good"
+
+
 def test_reports_vs_work_needs_visible_code_for_empty_reports():
     start, today = date(2026, 11, 2), date(2026, 11, 6)
     reports = {date(2026, 11, 2), date(2026, 11, 3)}
@@ -393,7 +402,8 @@ async def test_github_off_means_no_code_verdicts(client, db_session, organizatio
     assert data["github"]["connected"] is False
     d = data["developers"][0]["discipline"]
     assert d["tasks_code"]["status"] == "none" and d["hours"]["status"] == "none"
-    assert d["rhythm"]["status"] in ("good", "warn", "bad")
+    # Без кода пустые дни — не «не работал»: замечания по ритму нет (04.12.2026).
+    assert d["rhythm"]["status"] in ("good", "none") and d["rhythm"]["code_known"] is False
 
 
 @pytest.mark.asyncio
