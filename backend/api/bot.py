@@ -3,6 +3,7 @@ import logging
 import re
 from datetime import datetime
 from aiogram import Bot, Dispatcher, types, F
+from aiogram.exceptions import TelegramMigrateToChat
 from aiogram.filters import Command, ChatMemberUpdatedFilter, IS_NOT_MEMBER, IS_MEMBER
 from aiogram.types import (
     ChatMemberUpdated, ContentType, InlineKeyboardMarkup, InlineKeyboardButton,
@@ -159,6 +160,19 @@ async def get_or_create_chat(session: AsyncSession, telegram_chat: types.Chat, o
                 chat.org_id = org_id
             await session.commit()
         return chat
+
+
+@dp.message(F.migrate_to_chat_id)
+async def on_group_upgraded(message: types.Message):
+    """Группа стала супергруппой: Telegram шлёт в СТАРЫЙ чат служебное
+    сообщение с новым номером. Переводим чат на него, иначе рассылки уходят в
+    пустоту, а переписка копится в новой записи без настроек (CHAT_MIGRATE)."""
+    from .services.chat_migration import migrate_chat_id
+    try:
+        async with async_session() as session:
+            await migrate_chat_id(session, message.chat.id, message.migrate_to_chat_id)
+    except Exception as e:
+        logger.error(f"CHAT_MIGRATE failed {message.chat.id} → {message.migrate_to_chat_id}: {e}")
 
 
 @dp.my_chat_member(ChatMemberUpdatedFilter(member_status_changed=IS_NOT_MEMBER >> IS_MEMBER))
@@ -4103,10 +4117,21 @@ async def evening_digest_task():
                                 logger.info(f"EVENING_DIGEST: чат {tg_id} — уже отправлен сегодня")
                                 continue
                         try:
-                            await get_bot().send_message(
-                                chat_id=tg_id, text=text, parse_mode="HTML",
-                                disable_web_page_preview=True,
-                            )
+                            try:
+                                await get_bot().send_message(
+                                    chat_id=tg_id, text=text, parse_mode="HTML",
+                                    disable_web_page_preview=True,
+                                )
+                            except TelegramMigrateToChat as mig:
+                                # Группу сделали супергруппой — номер сменился (09.12.2026:
+                                # итог в чат -5537748684 месяц уходил в пустоту).
+                                from .services.chat_migration import migrate_chat_id
+                                async with async_session() as mig_db:
+                                    await migrate_chat_id(mig_db, tg_id, mig.migrate_to_chat_id)
+                                await get_bot().send_message(
+                                    chat_id=mig.migrate_to_chat_id, text=text, parse_mode="HTML",
+                                    disable_web_page_preview=True,
+                                )
                             sent_on[chat.id] = today
                             logger.info(f"EVENING_DIGEST: чат {tg_id}, комментариев {len(comments)}, отчёт={has_report}")
                         except Exception as e:
