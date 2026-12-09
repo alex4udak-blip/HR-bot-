@@ -4119,55 +4119,94 @@ async def evening_digest_task():
         await asyncio.sleep(600)  # проверяем каждые 10 минут
 
 
-async def start_bot():
-    """Start the bot polling."""
+async def _setup_bot_menu(bot_instance) -> None:
+    """Кнопка Mini App и список команд. Не удалось — бот всё равно отвечает."""
+    from aiogram.types import BotCommand, BotCommandScopeDefault, MenuButtonWebApp, MenuButtonCommands
+
+    # Кнопка меню у поля ввода: открывает Mini App одним касанием.
+    # Если адрес не настроен — возвращаем обычное меню команд, чтобы не
+    # оставить пользователя с неработающей кнопкой.
     try:
-        from aiogram.types import BotCommand, BotCommandScopeDefault, MenuButtonWebApp, MenuButtonCommands
+        _url = (settings.miniapp_url or "").strip()
+        if _url.startswith("https://"):
+            await bot_instance.set_chat_menu_button(
+                menu_button=MenuButtonWebApp(text="Приложение", web_app=WebAppInfo(url=_url))
+            )
+            logger.info(f"Mini App menu button set: {_url}")
+        else:
+            await bot_instance.set_chat_menu_button(menu_button=MenuButtonCommands())
+    except Exception as e:
+        logger.warning(f"Не удалось выставить кнопку Mini App: {e}")
 
-        bot_instance = get_bot()
-
-        # Кнопка меню у поля ввода: открывает Mini App одним касанием.
-        # Если адрес не настроен — возвращаем обычное меню команд, чтобы не
-        # оставить пользователя с неработающей кнопкой.
-        try:
-            _url = (settings.miniapp_url or "").strip()
-            if _url.startswith("https://"):
-                await bot_instance.set_chat_menu_button(
-                    menu_button=MenuButtonWebApp(text="Приложение", web_app=WebAppInfo(url=_url))
-                )
-                logger.info(f"Mini App menu button set: {_url}")
-            else:
-                await bot_instance.set_chat_menu_button(menu_button=MenuButtonCommands())
-        except Exception as e:
-            logger.warning(f"Не удалось выставить кнопку Mini App: {e}")
-
-        # Register commands so Telegram shows them in / menu
-        commands = [
-            BotCommand(command="menu", description="Главное меню"),
-            BotCommand(command="my", description="Мои задачи"),
-            BotCommand(command="status", description="Статус отделов"),
-            BotCommand(command="project", description="Управление проектами"),
-            BotCommand(command="dept", description="Мой отдел"),
-            BotCommand(command="meets", description="Созвоны и митинги"),
-            BotCommand(command="timeoff", description="Отпуск / отгул / больничный"),
-            BotCommand(command="blocker", description="Сообщить о блокере"),
-            BotCommand(command="chats", description="Список чатов"),
-            BotCommand(command="autotasks", description="Управление смарт-функциями"),
-            BotCommand(command="broadcast", description="Рассылка объявлений"),
-            BotCommand(command="cleanup", description="Выйти из чатов уволенных"),
-            BotCommand(command="bind", description="Привязать Telegram к аккаунту"),
-            BotCommand(command="start", description="Начало работы"),
-        ]
+    # Register commands so Telegram shows them in / menu
+    commands = [
+        BotCommand(command="menu", description="Главное меню"),
+        BotCommand(command="my", description="Мои задачи"),
+        BotCommand(command="status", description="Статус отделов"),
+        BotCommand(command="project", description="Управление проектами"),
+        BotCommand(command="dept", description="Мой отдел"),
+        BotCommand(command="meets", description="Созвоны и митинги"),
+        BotCommand(command="timeoff", description="Отпуск / отгул / больничный"),
+        BotCommand(command="blocker", description="Сообщить о блокере"),
+        BotCommand(command="chats", description="Список чатов"),
+        BotCommand(command="autotasks", description="Управление смарт-функциями"),
+        BotCommand(command="broadcast", description="Рассылка объявлений"),
+        BotCommand(command="cleanup", description="Выйти из чатов уволенных"),
+        BotCommand(command="bind", description="Привязать Telegram к аккаунту"),
+        BotCommand(command="start", description="Начало работы"),
+    ]
+    try:
         await bot_instance.set_my_commands(commands, scope=BotCommandScopeDefault())
         logger.info(f"📋 Registered {len(commands)} bot commands")
+    except Exception as e:
+        logger.warning(f"Не удалось обновить список команд бота: {e}")
 
-        me = await bot_instance.get_me()
-        logger.info(f"🤖 Bot started: @{me.username} (ID: {me.id})")
-        await dp.start_polling(bot_instance)
+
+BOT_START_MAX_DELAY = 300  # сек — дольше между попытками не ждём
+
+
+async def start_bot():
+    """Start the bot polling — и не сдаваться, если Telegram недоступен на старте.
+
+    07.12.2026 сервер Saturn перезагрузился во время сбоя DNS: на старте
+    api.telegram.org не находился, start_bot записал «Bot failed to start» ОДИН
+    раз и больше не пробовал. Сервер жил дальше (рассылки уходили, когда DNS
+    вернулся), а сообщения бот не принимал двое суток, пока его не
+    перезапустили. Теперь сетевой сбой на старте — повтор с паузой 5 с → 5 мин
+    (маркер BOT_START); сдаёмся только без токена или с неверным токеном.
+    """
+    from aiogram.exceptions import TelegramUnauthorizedError
+
+    try:
+        bot_instance = get_bot()
     except ValueError as e:
         logger.error(f"❌ Bot token error: {e}")
-    except Exception as e:
-        logger.error(f"❌ Bot failed to start: {type(e).__name__}: {e}")
+        return
+
+    attempt = 0
+    delay = 5
+    while True:
+        attempt += 1
+        try:
+            await _setup_bot_menu(bot_instance)
+            me = await bot_instance.get_me()
+            logger.info(f"🤖 Bot started: @{me.username} (ID: {me.id})")
+            if attempt > 1:
+                logger.info(f"BOT_START: запустился с попытки {attempt}")
+            await dp.start_polling(bot_instance)
+            return
+        except asyncio.CancelledError:
+            raise
+        except TelegramUnauthorizedError as e:
+            logger.error(f"❌ Bot token rejected by Telegram: {e}")
+            return
+        except Exception as e:
+            logger.error(
+                f"BOT_START: не запустился (попытка {attempt}): {type(e).__name__}: {e} — "
+                f"повтор через {delay} с"
+            )
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, BOT_START_MAX_DELAY)
 
 
 async def stop_bot():
