@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sess
 
 from .config import settings
 from .models.database import (
-    Base, User, Chat, Message, ChatType, OrgMember,
+    Base, User, Chat, Message, ChatType, OrgMember, Organization,
     Project, ProjectTask, ProjectMember, Department, DepartmentMember,
     ProjectStatus, TaskStatus,
 )
@@ -1197,7 +1197,8 @@ async def cmd_help(message: types.Message):
         "/project — выбрать проект\n"
         "/chatproject — проект чата по умолчанию (в рабочем чате)\n"
         "/status — статус проекта / стендап\n"
-        "/dept — мой отдел\n\n"
+        "/dept — мой отдел\n"
+        "/devdigest — утренняя сводка по разработчикам (владельцу)\n\n"
         "*HR*\n"
         "/vacancy (/заявка) — создать заявку на подбор\n\n"
         "*Уведомления приходят в личку только если ты сначала нажал /start.*"
@@ -3780,6 +3781,64 @@ async def _send_long(message: types.Message, text: str):
         await message.answer(chunk)
 
 
+async def _day_plan_filter(message: types.Message):
+    """Ответ разработчика на утреннее «что сделаешь сегодня» (17.12.2026).
+
+    Фильтр, а не проверка внутри обработчика: не план — сообщение идёт дальше,
+    в обычный разбор лички (AI-сводка, ответ в чат заявки).
+    """
+    if message.chat.type != "private" or not message.text or message.text.startswith("/"):
+        return False
+    from .services import dev_daily
+    reply_to = message.reply_to_message.message_id if message.reply_to_message else None
+    try:
+        async with async_session() as session:
+            found = await dev_daily.match_plan_message(
+                session, message.from_user.id, reply_to, dev_daily.msk_now().date())
+    except Exception as e:
+        logger.warning(f"DEV_PLAN match failed: {e}")
+        return False
+    return {"day_plan": found} if found else False
+
+
+@dp.message(_day_plan_filter)
+async def on_day_plan(message: types.Message, day_plan: tuple):
+    from .services import dev_daily
+    plan_id, mode = day_plan
+    async with async_session() as session:
+        plan = await dev_daily.save_plan(session, plan_id, message.text, mode)
+        sent = await message.reply(dev_daily.confirm_text(mode))
+        if mode != "append":
+            plan.reply_message_id = sent.message_id
+            await session.commit()
+
+
+@dp.message(Command("devdigest"))
+async def cmd_dev_digest(message: types.Message):
+    """Включить/выключить утреннюю сводку по разработчикам (11:00 МСК, будни)."""
+    if message.chat.type != "private":
+        await message.answer("Сводку по разработчикам включают в личке с ботом: /devdigest")
+        return
+    from .services import dev_daily
+    from .services.auth import has_full_database_access
+    async with async_session() as session:
+        access = await _get_user_access(session, message.from_user.id)
+        if not access or not access.get('org_id'):
+            await message.answer(_link_problem_text(access['user'] if access else None))
+            return
+        if not await has_full_database_access(access['user'], access['org_id'], session):
+            await message.answer("⛔️ Сводка по разработчикам — для владельца и админов организации.")
+            return
+        org = await session.get(Organization, access['org_id'])
+        on = access['user_id'] not in dev_daily.digest_subscribers(org)
+        await dev_daily.set_subscribed(session, access['org_id'], access['user_id'], on)
+    await message.answer(
+        "✅ Сводка по разработчикам включена: по будням в 11:00 МСК — кто что обещал и что сделал.\n"
+        "Выключить — /devdigest ещё раз." if on else
+        "🔕 Сводка по разработчикам выключена. Включить — /devdigest."
+    )
+
+
 @dp.message(F.chat.type == "private", lambda msg: bool(msg.text) and not msg.text.startswith("/"))
 async def cmd_ai_digest(message: types.Message):
     """Свободный вопрос в личке -> AI-сводка по команде из планера + переписок.
@@ -4144,6 +4203,75 @@ async def evening_digest_task():
         await asyncio.sleep(600)  # проверяем каждые 10 минут
 
 
+async def dev_daily_task():
+    """Будни: 10:00 МСК — «что сделаешь сегодня» разработчикам, 11:00 — сводка подписчикам.
+
+    Отметки «уже спросил / уже отправил» — в базе (строка плана, data_migration_marks):
+    перезапуск в этот час не спрашивает и не шлёт второй раз.
+    """
+    from .services import dev_daily
+
+    async def send(tg_id: int, text: str) -> int:
+        msg = await get_bot().send_message(chat_id=tg_id, text=text, parse_mode="HTML")
+        return msg.message_id
+
+    await asyncio.sleep(200)  # даём подняться базе и боту
+    while True:
+        try:
+            now = dev_daily.msk_now()
+            today = now.date()
+            if dev_daily.is_workday(today) and now.hour in dev_daily.ASK_HOURS:
+                async with async_session() as session:
+                    for org_id in await dev_daily.orgs_with_developers(session):
+                        await dev_daily.ask_org(session, org_id, today, send)
+            if dev_daily.is_workday(today) and now.hour in dev_daily.DIGEST_HOURS:
+                async with async_session() as session:
+                    for org_id in await dev_daily.orgs_with_developers(session):
+                        org = await session.get(Organization, org_id)
+                        subs = dev_daily.digest_subscribers(org)
+                        if not subs:
+                            continue
+                        text = None
+                        for uid in subs:
+                            user = await session.get(User, uid)
+                            if not user or not user.telegram_id:
+                                continue
+                            async with async_session() as mark_db:
+                                if not await dev_daily.claim_digest(mark_db, uid, today):
+                                    continue
+                            try:
+                                if text is None:
+                                    text = await dev_daily.build_digest(session, org, today)
+                                if text:
+                                    for chunk in _split_html(text):
+                                        await get_bot().send_message(
+                                            chat_id=user.telegram_id, text=chunk, parse_mode="HTML",
+                                            disable_web_page_preview=True)
+                                logger.info(f"DEV_DIGEST: отправлена user={uid} org={org_id}")
+                            except Exception as e:
+                                logger.warning(f"DEV_DIGEST: не доставлена user={uid}: {e}")
+                                async with async_session() as mark_db:
+                                    await dev_daily.release_digest(mark_db, uid, today)
+        except Exception as e:
+            logger.error(f"dev_daily_task: {e}", exc_info=True)
+        await asyncio.sleep(300)
+
+
+def _split_html(text: str, limit: int = 3800) -> list[str]:
+    """Telegram берёт до 4096 символов — режем по пустым строкам (теги не рвутся)."""
+    parts, cur = [], ""
+    for block in text.split("\n\n"):
+        piece = (cur + "\n\n" + block) if cur else block
+        if len(piece) > limit and cur:
+            parts.append(cur)
+            cur = block
+        else:
+            cur = piece
+    if cur:
+        parts.append(cur)
+    return parts
+
+
 async def _setup_bot_menu(bot_instance) -> None:
     """Кнопка Mini App и список команд. Не удалось — бот всё равно отвечает."""
     from aiogram.types import BotCommand, BotCommandScopeDefault, MenuButtonWebApp, MenuButtonCommands
@@ -4173,6 +4301,7 @@ async def _setup_bot_menu(bot_instance) -> None:
         BotCommand(command="meets", description="Созвоны и митинги"),
         BotCommand(command="timeoff", description="Отпуск / отгул / больничный"),
         BotCommand(command="blocker", description="Сообщить о блокере"),
+        BotCommand(command="devdigest", description="Сводка по разработчикам (вкл/выкл)"),
         BotCommand(command="chats", description="Список чатов"),
         BotCommand(command="autotasks", description="Управление смарт-функциями"),
         BotCommand(command="broadcast", description="Рассылка объявлений"),

@@ -8,11 +8,14 @@
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { CheckCircle2, Github, Info, MessageCircle, Rocket, Search, Users } from "lucide-react";
-import { getDevelopers, type DevelopersResponse } from "@/services/api/projects";
+import { Bell, BellOff, CheckCircle2, Github, Info, MessageCircle, Rocket, Search, Users } from "lucide-react";
+import {
+  getDevDigest, getDevelopers, setDevDigest, type DevDigestState, type DevelopersResponse,
+} from "@/services/api/projects";
 import { useLiveSearchParams } from "@/hooks/useLiveSearchParams";
 import { DuoCount, DuoPage, DuoSeg, DuoTile } from "@/components/duo/Duo";
 import { DeveloperCard, type GithubContext } from "@/components/developers/DeveloperCard";
+import { DevWeekView } from "@/components/developers/DevWeekView";
 import { matchesSearch, parsePeriod, PERIODS, type Period } from "@/components/developers/devModel";
 import { pluralRu } from "@/utils/plural";
 
@@ -26,9 +29,55 @@ function Skeleton() {
   );
 }
 
+type View = "activity" | "week";
+
+/** Утренняя сводка в Telegram (будни, 11:00 МСК): кто что обещал и что сделал — включает сам руководитель. */
+function DigestToggle() {
+  const [st, setSt] = useState<DevDigestState | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => { getDevDigest().then(setSt).catch(() => setSt(null)); }, []);
+  if (!st?.can_subscribe) return null;
+  const toggle = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      setSt(await setDevDigest(!st.subscribed));
+    } catch (e) {
+      const d = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
+      setErr(typeof d === "string" ? d : "Не получилось — попробуйте ещё раз");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div style={{ display: "grid", gap: 4, justifyItems: "end" }}>
+      <button type="button" disabled={busy || (!st.subscribed && !st.telegram_linked)} onClick={toggle}
+        className={`duo-btn duo-btn--sm ${st.subscribed ? "duo-btn--secondary" : "duo-btn--blue"}`}
+        title={st.telegram_linked
+          ? "По будням в 11:00 МСК бот пришлёт в личку: кто что обещал вчера, что осталось к вечеру и что делает сегодня"
+          : "Сначала привяжите Telegram: откройте бота и нажмите Start"}>
+        {st.subscribed ? <><Bell size={15} /> Сводка в 11:00 включена</> : <><BellOff size={15} /> Присылать сводку в 11:00</>}
+      </button>
+      {!st.telegram_linked && !st.subscribed && (
+        <span style={{ fontSize: 12, color: "var(--duo-faint)" }}>Нужен привязанный Telegram</span>
+      )}
+      {err && <span style={{ fontSize: 12, color: "var(--duo-red-text)" }}>{err}</span>}
+    </div>
+  );
+}
+
 export default function DevelopersPage() {
   const [params, setParams] = useLiveSearchParams();
   const period: Period = parsePeriod(params.get("days"));
+  const view: View = params.get("view") === "week" ? "week" : "activity";
+  const setView = (v: View) =>
+    setParams((prev) => {
+      const next = new URLSearchParams(prev);
+      if (v === "week") next.set("view", "week");
+      else next.delete("view");
+      return next;
+    }, { replace: true });
   const [data, setData] = useState<DevelopersResponse | null>(null);
   const [error, setError] = useState<{ forbidden: boolean } | null>(null);
   const [q, setQ] = useState("");
@@ -100,18 +149,29 @@ export default function DevelopersPage() {
               Проекты и активность: задачи, сообщения в рабочих чатах, вечерние отчёты, выкатка
             </p>
           </div>
-          <DuoSeg<Period>
-            ariaLabel="Период"
-            value={period}
-            onChange={setPeriod}
-            options={PERIODS.map((p) => ({ value: p, label: `${p} дней` }))}
+          <DuoSeg<View>
+            ariaLabel="Вид"
+            value={view}
+            onChange={setView}
+            options={[{ value: "activity", label: "Активность" }, { value: "week", label: "Неделя" }]}
           />
+          {view === "activity" && (
+            <DuoSeg<Period>
+              ariaLabel="Период"
+              value={period}
+              onChange={setPeriod}
+              options={PERIODS.map((p) => ({ value: p, label: `${p} дней` }))}
+            />
+          )}
           <label style={{ position: "relative", flex: "0 1 260px" }}>
             <Search size={16} style={{ position: "absolute", left: 12, top: 12, color: "var(--duo-faint)" }} />
             <input className="duo-input" style={{ width: "100%", paddingLeft: 34 }} placeholder="Имя, @ник или проект"
               value={q} onChange={(e) => setQ(e.target.value)} aria-label="Поиск разработчика" />
           </label>
+          <DigestToggle />
         </header>
+
+        {view === "week" && <DevWeekView q={q} />}
 
         {error?.forbidden && (
           <div className="duo-card duo-card--pad duo-pop">
@@ -126,7 +186,7 @@ export default function DevelopersPage() {
           </div>
         )}
 
-        {!error && (
+        {view === "activity" && !error && (
           <>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 14, marginBottom: 22 }}>
               <DuoTile index={0} tone="green" icon={<Users size={22} />}

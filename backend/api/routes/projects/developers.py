@@ -629,3 +629,106 @@ async def set_developer_github(
     await db.commit()
     logger.info("GITHUB_LINK user=%s keys=%s by=%s", user_id, keys, current_user.id)
     return {"user_id": user_id, "identities": keys}
+
+
+# ── Каждый день и пятничный разговор (17.12.2026) ───────────────────────────
+# Утром бот спрашивает разработчиков «что сделаешь сегодня», в 11:00 подписчику
+# приходит сводка; в пятницу руководитель говорит с каждым по карточке недели.
+# Правила — services/dev_daily.py.
+
+from ...services import dev_daily  # noqa: E402
+
+
+def _parse_week(raw: Optional[str], today: date) -> date:
+    """Понедельник недели. По умолчанию — текущая (в выходные — только что прошедшая)."""
+    if raw:
+        try:
+            return dev_daily.week_start(date.fromisoformat(raw))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Неделя — дата вида 2026-12-14")
+    return dev_daily.week_start(today)
+
+
+async def get_developers_week(
+    week: Optional[str] = Query(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    org = await get_user_org(current_user, db)
+    if not org:
+        raise HTTPException(status_code=400, detail="User not in an organization")
+    visible = await _visible_user_ids(current_user, org, db)
+    today = dev_daily.msk_now().date()
+    ws = _parse_week(week, today)
+    data = await dev_daily.week_view(db, org, visible, ws, today)
+    data["can_edit"] = True
+    return data
+
+
+class WeekGoalIn(BaseModel):
+    week_start: date
+    goal: Optional[str] = None
+    result: Optional[str] = None
+    result_note: Optional[str] = None
+
+
+async def set_developer_week_goal(
+    user_id: int,
+    body: WeekGoalIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Цель недели и её итог — пишет руководитель на пятничном разговоре.
+
+    Кто видит человека на странице (владелец/админ — всех, лид — своих), тот и пишет.
+    """
+    org = await get_user_org(current_user, db)
+    if not org:
+        raise HTTPException(status_code=400, detail="User not in an organization")
+    visible = await _visible_user_ids(current_user, org, db)
+    devs = await dev_daily.developers_of_org(db, org.id)
+    if user_id not in devs or (visible is not None and user_id not in visible):
+        raise HTTPException(status_code=404, detail="Разработчик не найден")
+    fields = body.model_dump(exclude_unset=True)
+    fields.pop("week_start", None)
+    if "result" in fields and fields["result"] not in (None, *dev_daily.RESULTS):
+        raise HTTPException(status_code=400, detail="Итог — done, partial или missed")
+    for k in ("goal", "result_note"):
+        if isinstance(fields.get(k), str) and len(fields[k]) > 2000:
+            raise HTTPException(status_code=400, detail="Слишком длинный текст (до 2000 символов)")
+    g = await dev_daily.upsert_goal(db, org.id, user_id, dev_daily.week_start(body.week_start),
+                                    current_user.id, fields)
+    return {"user_id": user_id, "week_start": g.week_start, **dev_daily._goal_dict(g)}
+
+
+class DigestIn(BaseModel):
+    on: bool
+
+
+async def get_dev_digest(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    org = await get_user_org(current_user, db)
+    if not org:
+        raise HTTPException(status_code=400, detail="User not in an organization")
+    can = await has_full_access(current_user, org, db)
+    return {"can_subscribe": can, "subscribed": current_user.id in dev_daily.digest_subscribers(org),
+            "telegram_linked": bool(current_user.telegram_id)}
+
+
+async def set_dev_digest(
+    body: DigestIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Утренняя сводка по разработчикам в личку (будни, 11:00 МСК) — вкл/выкл для себя."""
+    org = await get_user_org(current_user, db)
+    if not org:
+        raise HTTPException(status_code=400, detail="User not in an organization")
+    if not await has_full_access(current_user, org, db):
+        raise HTTPException(status_code=403, detail="Сводка — для владельца и админов")
+    if body.on and not current_user.telegram_id:
+        raise HTTPException(status_code=400, detail="Сначала привяжите Telegram: откройте бота и нажмите Start")
+    await dev_daily.set_subscribed(db, org.id, current_user.id, body.on)
+    return {"can_subscribe": True, "subscribed": body.on, "telegram_linked": bool(current_user.telegram_id)}

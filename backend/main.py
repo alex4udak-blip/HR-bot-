@@ -530,6 +530,15 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Evening digest task not started: {e}")
 
+    # Разработчики: 10:00 МСК «что сделаешь сегодня», 11:00 — сводка подписчикам (17.12.2026)
+    dev_daily_bg_task = None
+    try:
+        from api.bot import dev_daily_task
+        dev_daily_bg_task = asyncio.create_task(dev_daily_task())
+        logger.info("Dev daily task started (10:00 / 11:00 MSK)")
+    except Exception as e:
+        logger.warning(f"Dev daily task not started: {e}")
+
     # Start employee reminders task (daily)
     employee_reminders_bg_task = asyncio.create_task(employee_reminders_task())
     logger.info("Employee reminders task started (daily)")

@@ -2161,6 +2161,58 @@ class EveningReport(Base):
     created_at = Column(DateTime, default=func.now())
 
 
+class DevDayPlan(Base):
+    """План разработчика на день: утром бот спрашивает в личке «что сделаешь сегодня».
+
+    Владелец, 17.12.2026: «я сам мало знаю, что они делают на проектах — задачи
+    они ставят себе сами». Строка заводится в момент вопроса (она же отметка
+    «уже спросили», уникальна на человека и день), ответ дописывается в ``text``.
+    ``ask_error`` — почему спросить не вышло: ``no_telegram`` (аккаунт не привязан),
+    ``blocked`` (человек не нажимал Start у бота), ``failed`` (другое).
+    """
+    __tablename__ = "dev_day_plans"
+
+    id = Column(Integer, primary_key=True)
+    org_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    plan_date = Column(Date, nullable=False, index=True)
+    text = Column(Text, nullable=True)
+    asked_at = Column(DateTime, nullable=True)
+    ask_message_id = Column(BigInteger, nullable=True)
+    ask_error = Column(String(30), nullable=True)
+    answered_at = Column(DateTime, nullable=True)
+    reply_message_id = Column(BigInteger, nullable=True)   # подтверждение бота — ответом на него план правят
+    created_at = Column(DateTime, default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "plan_date", name="uq_dev_day_plan"),
+    )
+
+
+class DevWeekGoal(Base):
+    """Цель разработчика на неделю — договариваются в пятничном разговоре.
+
+    ``week_start`` — понедельник недели, на которую цель. Итог недели (``result``:
+    done / partial / missed и заметка) пишется в ту же строку в следующую пятницу.
+    """
+    __tablename__ = "dev_week_goals"
+
+    id = Column(Integer, primary_key=True)
+    org_id = Column(Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    week_start = Column(Date, nullable=False, index=True)
+    goal = Column(Text, nullable=True)
+    result = Column(String(20), nullable=True)
+    result_note = Column(Text, nullable=True)
+    set_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now())
+    created_at = Column(DateTime, default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "week_start", name="uq_dev_week_goal"),
+    )
+
+
 class DataMigrationMark(Base):
     """Отметка «одноразовая правка данных уже выполнена».
 

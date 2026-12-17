@@ -841,3 +841,75 @@ export const setDeveloperGithub = async (userId: number, identities: string[]): 
   const { data } = await api.put<{ user_id: number; identities: string[] }>(`/projects/developers/${userId}/github`, { identities });
   return data;
 };
+
+// ── Каждый день и пятничный разговор (17.12.2026) ──────────────────────────
+
+export type WeekGoalResult = "done" | "partial" | "missed";
+
+export interface DevWeekGoal {
+  goal: string | null;
+  result: WeekGoalResult | null;
+  result_note: string | null;
+  updated_at: string | null;
+}
+
+export interface DevWeekDay {
+  date: string;
+  /** 0 — понедельник. */
+  weekday: number;
+  past: boolean;
+  today: boolean;
+  /** Что разработчик ответил утром на «что сделаешь сегодня». */
+  plan: string | null;
+  /** Почему спросить не вышло: no_telegram / blocked / failed. */
+  ask_error: string | null;
+  asked: boolean;
+  report: boolean;
+  tasks: number;
+  /** null — код не виден (GitHub не подключён или автор не привязан). */
+  commits: number | null;
+}
+
+export interface DevWeekPerson {
+  user_id: number;
+  name: string;
+  telegram_linked: boolean;
+  goal: DevWeekGoal | null;
+  next_goal: DevWeekGoal | null;
+  days: DevWeekDay[];
+  overdue: number;
+  questions: string[];
+}
+
+export interface DevWeekResponse {
+  week_start: string;
+  next_week_start: string;
+  code_known: boolean;
+  can_edit: boolean;
+  developers: DevWeekPerson[];
+}
+
+export const getDevelopersWeek = async (week?: string): Promise<DevWeekResponse> => {
+  const { data } = await api.get<DevWeekResponse>(`/projects/developers/week${week ? `?week=${week}` : ""}`);
+  return data;
+};
+
+export const setDeveloperWeekGoal = async (
+  userId: number,
+  body: { week_start: string; goal?: string | null; result?: WeekGoalResult | null; result_note?: string | null },
+): Promise<DevWeekGoal & { week_start: string }> => {
+  const { data } = await api.put(`/projects/developers/${userId}/week-goal`, body);
+  return data;
+};
+
+export interface DevDigestState { can_subscribe: boolean; subscribed: boolean; telegram_linked: boolean }
+
+export const getDevDigest = async (): Promise<DevDigestState> => {
+  const { data } = await api.get<DevDigestState>("/projects/developers/digest");
+  return data;
+};
+
+export const setDevDigest = async (on: boolean): Promise<DevDigestState> => {
+  const { data } = await api.put<DevDigestState>("/projects/developers/digest", { on });
+  return data;
+};
